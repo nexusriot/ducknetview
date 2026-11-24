@@ -21,14 +21,16 @@ const (
 	// threshold breach usually spans many polls, and one event per poll would
 	// bury everything else.
 	alertRefire = 60 * time.Second
-	// alertHookTimeout bounds an external hook, so a hanging script cannot
-	// accumulate processes for the life of the session.
-	alertHookTimeout = 10 * time.Second
 	// alertClearAfter is how long a subject must stay under its threshold
 	// before the recovery is announced. A rate sitting on the threshold would
 	// otherwise alternate "over" and "back to normal" every poll.
 	alertClearAfter = 60 * time.Second
 )
+
+// alertHookTimeout bounds an external hook, so a hanging script cannot
+// accumulate processes for the life of the session. A variable so a test can
+// exercise the timeout without waiting for it.
+var alertHookTimeout = 10 * time.Second
 
 // firingAlert is a rule that is currently breaching for one subject, kept so
 // that the tool can say when it stops. Every rule here fires and then goes
@@ -40,6 +42,10 @@ type firingAlert struct {
 	subject string
 	since   time.Time // first poll at which it was over the threshold
 	last    time.Time // most recent poll at which it still was
+	// paged is set once the alert hook has been queued for this breach, so
+	// its recovery is sent to the hook too: a pager that is told about an
+	// incident has to be told when it is over.
+	paged bool
 }
 
 // alertHookResultMsg reports a failed hook invocation.
@@ -98,7 +104,7 @@ func (m *Model) noteThroughputAlerts(conns []probe.Conn, now time.Time) {
 				continue
 			}
 			subject := c.Local + " → " + m.dnsDisplay(c.Remote)
-			key := "conn:" + subject
+			key := "conn:" + c.Local + " → " + c.Remote // raw, not the display: a PTR reply must not re-key the alert
 			m.noteBreach(key, "throughput_connection", subject, now)
 			if m.shouldFire(key, now) {
 				rec.add(levelAlert, "throughput_connection", subject,
@@ -156,8 +162,14 @@ func (m *Model) noteAlertRecoveries(now time.Time) {
 		if now.Sub(a.last) < alertClearAfter {
 			continue
 		}
-		rec.add(levelInfo, a.kind+"_cleared", a.subject,
-			"back under the threshold after "+formatDuration(a.last.Sub(a.since)))
+		cleared := event{At: now, Level: levelInfo, Kind: a.kind + "_cleared", Subject: a.subject,
+			Detail: "back under the threshold after " + formatDuration(a.last.Sub(a.since))}
+		rec.add(cleared.Level, cleared.Kind, cleared.Subject, cleared.Detail)
+		if a.paged && m.alertHook != "" {
+			// Info-level, so recordEvent did not queue it; DNV_EVENT_LEVEL
+			// tells the hook this one resolves rather than raises.
+			m.pendingHooks = append(m.pendingHooks, cleared)
+		}
 		delete(m.alertActive, key)
 		// The suppression entry is what would keep the next breach quiet, and a
 		// condition announced as over should alert again the moment it returns.
@@ -184,6 +196,10 @@ func alertHookCmd(hook string, e event) tea.Cmd {
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, hook, e.Kind, e.Subject, e.Detail)
+		isolateHook(cmd)
+		// Without WaitDelay, Run waits for the hook's stdout/stderr to close,
+		// which a backgrounded grandchild can hold open indefinitely.
+		cmd.WaitDelay = time.Second
 		cmd.Env = append(os.Environ(),
 			"DNV_EVENT_KIND="+e.Kind,
 			"DNV_EVENT_LEVEL="+e.Level.String(),
@@ -275,7 +291,7 @@ func (m *Model) noteQualityAlerts(conns []probe.Conn, now time.Time) {
 		if m.alertRules.rttMs > 0 && c.RTT > 0 {
 			if ms := float64(c.RTT) / float64(time.Millisecond); ms >= m.alertRules.rttMs {
 				subject := c.Local + " → " + m.dnsDisplay(c.Remote)
-				key := "rtt:" + subject
+				key := "rtt:" + c.Local + " → " + c.Remote // raw, not the display: a PTR reply must not re-key the alert
 				m.noteBreach(key, "latency", subject, now)
 				if m.shouldFire(key, now) {
 					rec.add(levelWarn, "latency", subject,
@@ -291,7 +307,7 @@ func (m *Model) noteQualityAlerts(conns []probe.Conn, now time.Time) {
 					perMin := delta / dt * 60
 					if perMin >= m.alertRules.retransPerMin {
 						subject := c.Local + " → " + m.dnsDisplay(c.Remote)
-						rkey := "retrans:" + subject
+						rkey := "retrans:" + c.Local + " → " + c.Remote // raw, not the display: a PTR reply must not re-key the alert
 						m.noteBreach(rkey, "packet_loss", subject, now)
 						if m.shouldFire(rkey, now) {
 							rec.add(levelWarn, "packet_loss", subject,

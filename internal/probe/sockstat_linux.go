@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
-	"strconv"
 	"syscall"
 	"time"
 )
@@ -41,7 +40,20 @@ const (
 	tcpStateListen = 10 // TCP_LISTEN in inet_diag_msg.idiag_state
 
 	diagRecvTimeout = 2 * time.Second
-	diagMaxReads    = 512 // backstop against a runaway multipart dump
+	// Backstop against a runaway multipart dump. The kernel batches roughly
+	// 90 sockets per read, so the previous cap of 512 silently dropped the
+	// counters of every socket past ~47k per family on a busy proxy or load
+	// balancer. Each read is still bounded by diagRecvTimeout.
+	diagMaxReads = 1 << 16
+
+	// tcpStateTimeWait is TCP_TIME_WAIT. TIME_WAIT sockets carry no tcp_info,
+	// so parseDiagMessage discards them anyway; asking the kernel not to send
+	// them keeps a host with tens of thousands of them from eating the read
+	// budget.
+	tcpStateTimeWait = 6
+
+	// diagStates is the idiag_states mask: every TCP state but TIME_WAIT.
+	diagStates = ^uint32(0) &^ (1 << tcpStateTimeWait)
 )
 
 // SockStats returns per-connection kernel counters keyed by SockKey. TCP only:
@@ -92,7 +104,14 @@ func openDiagSocket() (int, error) {
 }
 
 // dumpTCPDiagOn runs one family's TCP dump on an open sock_diag socket.
+//
+// Each family's request carries its own sequence number and only replies
+// bearing it are consumed. A dump that ended early (a timeout, or the read
+// cap) leaves the rest of its reply queued on the socket; without the check the
+// next family's loop would read those stale messages, stop at their
+// NLMSG_DONE and silently report nothing of its own.
 func dumpTCPDiagOn(fd int, family uint8, out map[string]SockStat) error {
+	seq := diagSeq(family)
 	if err := syscall.Sendto(fd, diagRequest(family), 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return err
 	}
@@ -100,6 +119,11 @@ func dumpTCPDiagOn(fd int, family uint8, out map[string]SockStat) error {
 	buf := make([]byte, 1<<20)
 	for reads := 0; reads < diagMaxReads; reads++ {
 		n, _, err := syscall.Recvfrom(fd, buf, 0)
+		if err == syscall.EINTR {
+			// With SO_RCVTIMEO set, recvfrom is not restarted after a signal
+			// (SIGWINCH on every terminal resize, for one).
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -108,6 +132,9 @@ func dumpTCPDiagOn(fd int, family uint8, out map[string]SockStat) error {
 			return err
 		}
 		for _, msg := range msgs {
+			if msg.Header.Seq != seq {
+				continue // left over from an earlier, abandoned dump
+			}
 			switch msg.Header.Type {
 			case syscall.NLMSG_DONE:
 				return nil
@@ -135,16 +162,20 @@ func diagRequest(family uint8) []byte {
 	binary.NativeEndian.PutUint32(req[0:4], uint32(len(req)))
 	binary.NativeEndian.PutUint16(req[4:6], sockDiagByFamily)
 	binary.NativeEndian.PutUint16(req[6:8], syscall.NLM_F_REQUEST|syscall.NLM_F_DUMP)
-	binary.NativeEndian.PutUint32(req[8:12], 1) // sequence
+	binary.NativeEndian.PutUint32(req[8:12], diagSeq(family))
 
 	body := req[syscall.SizeofNlMsghdr:]
 	body[0] = family
 	body[1] = syscall.IPPROTO_TCP
 	body[2] = 1 << (inetDiagInfo - 1) // ext bitmask
-	binary.NativeEndian.PutUint32(body[4:8], ^uint32(0))
+	binary.NativeEndian.PutUint32(body[4:8], diagStates)
 
 	return req
 }
+
+// diagSeq is the netlink sequence number of a family's dump request, distinct
+// per family so a reader can tell its own replies from a previous dump's.
+func diagSeq(family uint8) uint32 { return 0x646e0000 | uint32(family) }
 
 // parseDiagMessage decodes one inet_diag_msg and its attributes. ok is false
 // for messages that are too short or carry no tcp_info (e.g. TIME_WAIT sockets,
@@ -238,5 +269,5 @@ func diagEndpoint(family uint8, raw []byte, port uint16) string {
 	default:
 		return ""
 	}
-	return ip.String() + ":" + strconv.Itoa(int(port))
+	return JoinHostPort(ip.String(), int(port))
 }

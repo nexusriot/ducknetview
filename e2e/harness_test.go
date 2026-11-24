@@ -158,7 +158,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(f.close)
 
 	// tcp4, not tcp: Go's dual-stack default binds the IPv6 wildcard and the
-	// socket then reads as ":::port", which is a different assertion than the
+	// socket then reads as "[::]:port", which is a different assertion than the
 	// one this fixture is making about an IPv4 wildcard bind.
 	exposed, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {

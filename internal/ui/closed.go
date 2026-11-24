@@ -100,6 +100,9 @@ func (m Model) closedRows() []closedConn {
 		if m.publicOnly && probe.IPScope(stripPort(c.Remote)) != "public" {
 			continue
 		}
+		if !m.passDirFilter(c) {
+			continue
+		}
 		proc := c.Process
 		if proc == "" {
 			proc = "-"

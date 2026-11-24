@@ -109,7 +109,7 @@ func BaselineCheck(ports []probe.ListenPort) (offending []probe.ListenPort, save
 func compareBaseline(baseline []string, ports []probe.ListenPort) []probe.ListenPort {
 	set := make(map[string]bool, len(baseline))
 	for _, k := range baseline {
-		set[k] = true
+		set[canonicalPortKey(k)] = true
 	}
 	var offending []probe.ListenPort
 	for _, p := range ports {
@@ -279,4 +279,16 @@ func (m *Model) noteBaselineDrift(rec *eventRecorder) {
 	n := len(off)
 	rec.add(levelAlert, "baseline_drift",
 		fmt.Sprintf("%d %s outside the baseline at startup", n, plural(n, "listener")), detail)
+}
+
+// canonicalPortKey rewrites the address in a saved portKey into today's form.
+// Baselines saved before IPv6 was bracketed hold "tcp|:::22"; without this
+// every IPv6 listener on the host would read as unexpected after an upgrade.
+func canonicalPortKey(k string) string {
+	parts := strings.SplitN(k, "|", 3)
+	if len(parts) < 2 {
+		return k
+	}
+	parts[1] = probe.CanonicalHostPort(parts[1])
+	return strings.Join(parts, "|")
 }

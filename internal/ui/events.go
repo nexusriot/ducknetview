@@ -101,6 +101,11 @@ func (m *Model) recordEvent(e event) {
 	// Hooks run for alerts only, and are queued for the update loop to launch.
 	if e.Level == levelAlert && m.alertHook != "" {
 		m.pendingHooks = append(m.pendingHooks, e)
+		for _, a := range m.alertActive {
+			if a.kind == e.Kind && a.subject == e.Subject {
+				a.paged = true
+			}
+		}
 	}
 
 	if m.eventLog == nil {
@@ -144,7 +149,7 @@ func (m *Model) rotateEventLog() {
 		m.eventLogFailed("Event log rotation failed", err)
 		rotated = false
 	}
-	f, err := os.OpenFile(m.eventLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(m.eventLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, eventLogMode)
 	if err != nil {
 		m.eventLogFailed("Event log reopen failed", err)
 		return
@@ -294,9 +299,40 @@ func (m *Model) noteSocketEvents(prevPorts map[string]probe.ListenPort, conns []
 		}
 		// One event per remote host per session: a browser opens dozens of
 		// connections to the same endpoint, and only the first is news.
-		if probe.IPScope(remoteIP) == "public" && !m.dstSeen[remoteIP] {
+		//
+		// Only what this host reached out to is a destination. A peer
+		// connecting in is a client of a service: on a public server every
+		// visitor would otherwise be "news". On a P2P node measured side by
+		// side, inbound peers were two thirds of these events (121/min down
+		// to 44/min).
+		if c.Direction != probe.DirIn && probe.IPScope(remoteIP) == "public" && !m.dstSeen[remoteIP] {
 			m.dstSeen[remoteIP] = true
 			rec.add(levelInfo, "new_destination", m.dnsDisplay(c.Remote), procLabel(c.PID, c.Process))
+		}
+	}
+	m.pruneDstSeen(conns)
+}
+
+// dstSeenMax bounds the set of public remotes already reported. On a server or
+// a P2P node every client is a new remote — one host this was tested on saw
+// ~1400 in nine minutes — and a daemon running for weeks would otherwise grow
+// it without limit.
+const dstSeenMax = 16384
+
+// pruneDstSeen forgets reported remotes that are no longer connected once the
+// set is over its cap. A forgotten remote that comes back is reported again,
+// which is the right trade for a bounded daemon.
+func (m *Model) pruneDstSeen(conns []probe.Conn) {
+	if len(m.dstSeen) <= dstSeenMax {
+		return
+	}
+	live := make(map[string]bool, len(conns))
+	for _, c := range conns {
+		live[stripPort(c.Remote)] = true
+	}
+	for ip := range m.dstSeen {
+		if !live[ip] {
+			delete(m.dstSeen, ip)
 		}
 	}
 }
@@ -558,7 +594,7 @@ func (m Model) viewEvents() string {
 // OpenEventLog appends events to path as JSON lines. A failure to open is
 // reported to the caller rather than silently dropping the log.
 func (m Model) OpenEventLog(path string) (Model, error) {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, eventLogMode)
 	if err != nil {
 		return m, err
 	}
@@ -571,3 +607,8 @@ func (m Model) OpenEventLog(path string) (Model, error) {
 	}
 	return m, nil
 }
+
+// eventLogMode is the permission a new event log is created with. The log
+// names every remote host and process the machine talks to, and the daemon
+// usually runs as root: it is not for every local user to read.
+const eventLogMode = 0o600

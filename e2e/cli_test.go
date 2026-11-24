@@ -112,6 +112,30 @@ func TestSnapshotSeesTheHostsSockets(t *testing.T) {
 		t.Error("tcpi_rtt came back as zero on an established connection")
 	}
 
+	// Direction, from a real socket table: the dialing end is outbound, the
+	// accepted end inbound, and the listener counts its one client. Both ends
+	// are on loopback, so only the port can tell them apart — which is the
+	// rule being exercised.
+	if client.Direction != probe.DirOut {
+		t.Errorf("the dialing end reads as %q, want out", client.Direction)
+	}
+	var server *probe.Conn
+	for i := range snap.Connections {
+		c := &snap.Connections[i]
+		if c.Remote == f.clientLocal && c.Proto == "tcp" {
+			server = c
+			break
+		}
+	}
+	if server == nil {
+		t.Errorf("the accepted end (remote %s) is missing", f.clientLocal)
+	} else if server.Direction != probe.DirIn {
+		t.Errorf("the accepted end reads as %q, want in", server.Direction)
+	}
+	if exposed.Clients != 1 {
+		t.Errorf("the listener on :%d serves %d clients, want 1", f.exposedPort, exposed.Clients)
+	}
+
 	// Processes: this test holds the sockets, so it has to be in the list.
 	found := false
 	for _, p := range snap.Processes {

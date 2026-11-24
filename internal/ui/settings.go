@@ -306,7 +306,7 @@ func configFileLabel() string {
 // overlay and the settings validation agree with the renderers.
 func AllColumnKeys() []string {
 	return []string{
-		"age", "closed", "conns", "container", "count", "cpu", "host", "iface",
+		"age", "clients", "closed", "conns", "container", "count", "cpu", "dir", "host", "iface",
 		"life", "listen", "local", "mem", "name", "netns", "owner", "pid",
 		"process", "procs", "proto", "queue", "remote", "rtt", "rtx", "rx",
 		"state", "states", "svc", "tx", "unit", "user",

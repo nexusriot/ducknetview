@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/nexusriot/ducknetview/internal/probe"
 )
 
@@ -421,5 +423,87 @@ func TestIfaceDropAlertOffByDefault(t *testing.T) {
 		if e.Kind == "link_errors" {
 			t.Errorf("fired with no threshold configured: %+v", e)
 		}
+	}
+}
+
+// With reverse DNS on, a PTR reply arriving mid-breach changed the alert's key
+// (it was built from the displayed name): the same breach fired again and the
+// old key was later "cleared" while the transfer was still over the threshold.
+func TestAlertKeySurvivesReverseDNS(t *testing.T) {
+	m := alertModel()
+	m.connsRevDNS = true
+	start := time.Now()
+	conn := func(rx uint64) []probe.Conn {
+		return []probe.Conn{{Proto: "tcp", Local: "10.0.0.2:40000", Remote: "1.2.3.4:443", State: "ESTABLISHED", RxBytes: rx}}
+	}
+
+	m.applyConnInfo(probe.ConnInfo{Conns: conn(0)}, start)
+	m.applyConnInfo(probe.ConnInfo{Conns: conn(10_000)}, start.Add(time.Second))
+	if countKind(m.events, "throughput_connection") != 1 {
+		t.Fatalf("want one alert, got %v", kindsOf(m.events))
+	}
+
+	m.dnsCache = map[string]string{"1.2.3.4": "cdn.example"}
+	rx := uint64(10_000)
+	poll := func(from, to int) {
+		for i := from; i < to; i++ {
+			rx += 10_000
+			m.applyConnInfo(probe.ConnInfo{Conns: conn(rx)}, start.Add(time.Duration(i)*time.Second))
+		}
+	}
+	// Well inside the re-page interval: still the one alert.
+	poll(2, int(alertRefire/time.Second)/2)
+	if n := countKind(m.events, "throughput_connection"); n != 1 {
+		t.Errorf("the resolved name re-fired the same breach: %d alerts", n)
+	}
+	// Past the clear hold-down, still breaching: nothing has recovered.
+	poll(int(alertRefire/time.Second)/2, int(alertClearAfter/time.Second)+5)
+	if hasKind(m.events, "throughput_connection_cleared") {
+		t.Error("a breach still in progress was reported as cleared")
+	}
+}
+
+// A hook that pages someone must also be told the incident is over, or the
+// pager stays open for ever; and a recovery for a rule that never ran the hook
+// must not start running it.
+func TestAlertHookIsToldOfRecovery(t *testing.T) {
+	dir := t.TempDir()
+	logf := filepath.Join(dir, "calls")
+	hook := filepath.Join(dir, "hook.sh")
+	script := "#!/bin/sh\necho \"$DNV_EVENT_KIND $DNV_EVENT_LEVEL\" >> " + logf + "\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(cmds []tea.Cmd) {
+		for _, c := range cmds {
+			if c != nil {
+				c()
+			}
+		}
+	}
+	calls := func() string {
+		b, _ := os.ReadFile(logf)
+		return strings.TrimSpace(string(b))
+	}
+
+	m := alertModel()
+	m.alertHook = hook
+	start := time.Now()
+	conn := func(rx uint64) []probe.Conn {
+		return []probe.Conn{{Proto: "tcp", Local: "10.0.0.2:40000", Remote: "1.2.3.4:443", State: "ESTABLISHED", RxBytes: rx}}
+	}
+	run(m.applyConnInfo(probe.ConnInfo{Conns: conn(0)}, start))
+	run(m.applyConnInfo(probe.ConnInfo{Conns: conn(10_000)}, start.Add(time.Second)))
+	if got := calls(); got != "throughput_connection alert" {
+		t.Fatalf("hook calls after the breach = %q", got)
+	}
+
+	// latency is warn-level: it never runs the hook, so neither may its clear.
+	m.noteBreach("rtt:x", "latency", "x", start.Add(time.Second))
+
+	run(m.applyConnInfo(probe.ConnInfo{}, start.Add(alertClearAfter+2*time.Second)))
+	want := "throughput_connection alert\nthroughput_connection_cleared info"
+	if got := calls(); got != want {
+		t.Errorf("hook calls after recovery = %q, want %q", got, want)
 	}
 }

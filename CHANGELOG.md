@@ -4,6 +4,120 @@ All notable changes to ducknetview. Versions are the value of
 `internal/version/version.go`, which the Makefile, `build-deb.sh` and
 `DEBIAN/control` all read.
 
+## Unreleased
+
+Fixes from a review pass and a run against a busy real host (1 CPU, ~1300
+TCP connections from P2P daemons, a Docker container in its own namespace).
+
+### Inbound and outbound
+
+On a server most connections are peers arriving, not the host reaching out,
+and nothing told the two apart. A TCP connection is now classified by whether
+its local endpoint is one of the host's listeners (in the same network
+namespace; an exact bind wins over a wildcard, as in the kernel).
+
+- **DIR column** on the Connections tab (`in` / `out`, `-` for UDP, which has
+  no accept), **`D`** to filter to either, saved in the config
+  (`conn_dir_filter`) and in views. The detail overlay spells it out.
+- **CLIENTS column** on the Ports tab: established connections each TCP
+  listener is serving, sortable.
+- **`new_destination` is outbound only.** Peers connecting in are clients of a
+  service, not destinations. On the test host (a P2P node, which also opens
+  many genuine outbound connections) running old and new side by side, this
+  cut the event from 121 to 44 a minute; on a plain web server, where nearly
+  every peer is a visitor, the cut is far larger. UDP, whose direction is
+  unknown, is still reported.
+- The Overview's security line says how many public connections are outbound.
+- `--json` carries `Direction` and `Clients`; snapshots from older versions are
+  classified when loaded. New series `ducknetview_connections_by_direction` and
+  `ducknetview_listener_clients`.
+
+### Top sources per listener
+
+The detail overlay of a TCP listener lists who is connected to it, busiest
+first: each remote address with its connections in any state (a flood shows
+as handshakes and teardowns, not established sessions) and how many are
+established, then the /24 or /64 subnets that gather several addresses. The
+totals agree with CLIENTS. `ducknetview_listener_source_connections` exports
+each listener's five busiest sources; a source with one connection is left
+out, so a public server does not grow a series per visitor.
+
+`ducknetview_listener_clients` gains a `netns` label: two containers running
+the same service on the same address produced duplicate series, which makes
+Prometheus reject the whole scrape.
+
+### IPv6 addresses are bracketed
+
+`:::22` and `::1:8080` are now `[::]:22` and `[::1]:8080`. Unbracketed, an
+IPv6 endpoint could not be read reliably: `::1:8080` is also a valid address
+with its port missing. This changes the `Local`, `Remote` and `Published`
+fields of `--json` and the `local` label of the listener metrics. Snapshots
+written by older versions (including a remote host's over `ssh://`) and saved
+baselines are converted when read, so `--diff` and `--check-baseline` across
+the upgrade do not report every IPv6 socket as changed.
+
+### Daemon CPU
+
+On the test host `--daemon` used 20% of its one CPU; it now uses about 4%
+(CPU profile over 90 s, same host, same load).
+
+- A headless session filtered, sorted and laid out every table after every
+  poll, and built a full frame for a renderer that does not exist. It now
+  does neither — about two thirds of the cost.
+- The connection filters were value methods on the (large) model, so it was
+  copied for every row, several times per poll. They take a pointer now,
+  which speeds up the TUI's filtering as well.
+- The socket enumeration read every process's UIDs from `/proc/<pid>/status`,
+  which nothing used.
+
+### Correctness
+
+- **Unix sockets were counted as network connections.** The enumeration asked
+  gopsutil for `"all"`, which includes AF_UNIX; they were never shown but were
+  added to each process's connection count. systemd ranked with 36
+  "connections" for 2 inet sockets, and unix-socket churn could trip
+  `conn_growth`. Only inet sockets are enumerated now.
+- **`sock_diag` counters could be silently lost.** The dump stopped after 512
+  reads (~47k sockets per family) without saying so, and asked for TIME_WAIT
+  sockets, which carry no counters but used up that budget. TIME_WAIT is no
+  longer requested and the cap is far higher. Each family's request now has its
+  own netlink sequence number and stale replies are skipped, and a container's
+  two families use separate sockets, so an aborted IPv4 dump can no longer
+  swallow the IPv6 one. `EINTR` (SIGWINCH on a resize) is retried.
+- **Two overlapping socket polls** could complete out of order on a slow host
+  and count the same bytes twice into the session totals. One runs at a time.
+- **Alert keys used the reverse-DNS name**, so a PTR reply arriving mid-breach
+  re-fired the alert and later "cleared" one still in progress.
+
+### TUI
+
+- **A frame taller or wider than the terminal** (any tab below ~30×8) scrolled
+  the screen and left it garbled even after the window grew back. Frames are
+  now clipped to the window.
+- **Reverse DNS froze the TUI on hosts with many peers**: one goroutine and
+  query per remote at once, and a full table re-render per reply — minutes of
+  no input on the test host. Lookups go out in batches of 64 with 8 in flight,
+  and the table is re-rendered once per batch.
+- **Filtering was quadratic** in the number of sockets (a namespace check per
+  row scanned every socket); 20 000 rows filter in ~0.15 s instead of ~3 s.
+
+### Daemon and exporter
+
+- **Invalid UTF-8 in a process name broke every scrape.** Any local user can
+  name a process with arbitrary bytes; label values are now sanitised.
+- **A stuck update loop hung `/metrics`**, because `Program.Send` blocks
+  before the fallback timeout could apply. The request is sent asynchronously
+  and a scrape falls back to sampling as documented.
+- **The new-destination set grew without bound** for the life of the daemon
+  (~1400 remotes in nine minutes on the test host). It is capped and pruned to
+  what is still connected.
+- **`--on-alert` was never told an alert had cleared.** The `_cleared` event of
+  a breach that ran the hook now runs it too, with `DNV_EVENT_LEVEL=info`.
+- **A timed-out hook left its children running.** The hook runs in its own
+  process group and the whole group is killed (Unix).
+- **The event log is created `0600`**, not world-readable: it names every
+  remote and process the host talks to.
+
 ## 0.6.0 — 2026-10-21
 
 A review pass, then the features it suggested.

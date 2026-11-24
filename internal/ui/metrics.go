@@ -14,7 +14,12 @@ import (
 // complete integration.
 
 // escapeLabel quotes a Prometheus label value.
+//
+// Label values must be valid UTF-8 or Prometheus rejects the whole scrape. A
+// process name is whatever bytes its owner chose (prctl PR_SET_NAME), so any
+// local user could otherwise blind a root daemon's monitoring.
 func escapeLabel(v string) string {
+	v = strings.ToValidUTF8(v, "\uFFFD")
 	v = strings.ReplaceAll(v, `\`, `\\`)
 	v = strings.ReplaceAll(v, `"`, `\"`)
 	return strings.ReplaceAll(v, "\n", " ")
@@ -129,6 +134,66 @@ func FormatMetrics(snap probe.NetSnapshot, info probe.ConnInfo, offBaseline int,
 		fmt.Fprintf(&b, "ducknetview_connections{scope=\"%s\"} %d\n", escapeLabel(label), scopes[k])
 	}
 
+	// All three series are always emitted, so a rate() over them never sees a
+	// series appear or vanish.
+	dirs := map[string]int{probe.DirIn: 0, probe.DirOut: 0, "unknown": 0}
+	for _, c := range info.Conns {
+		d := c.Direction
+		if d == "" {
+			d = "unknown"
+		}
+		dirs[d]++
+	}
+	metric("connections_by_direction", "Active connections by who opened them: in (a peer, to a listener here), out (this host), unknown (UDP).", "gauge")
+	for _, d := range []string{probe.DirIn, probe.DirOut, "unknown"} {
+		fmt.Fprintf(&b, "ducknetview_connections_by_direction{direction=\"%s\"} %d\n", d, dirs[d])
+	}
+
+	// One series per listening address, namespace and process; rows that
+	// repeat one (SO_REUSEPORT, a master and its workers) carry the same
+	// count, and a duplicate series would make Prometheus reject the scrape.
+	// Two containers can each run "nginx" on 0.0.0.0:80, hence the netns
+	// label ("" for the host's own namespace).
+	var served []probe.ListenPort
+	seenServed := map[string]bool{}
+	for _, p := range info.Ports {
+		if p.Proto != "tcp" {
+			continue
+		}
+		if k := p.NetNS + "|" + p.Local + "|" + p.Process; !seenServed[k] {
+			seenServed[k] = true
+			served = append(served, p)
+		}
+	}
+	if len(served) > 0 {
+		metric("listener_clients", "Established inbound connections per TCP listener.", "gauge")
+		for _, p := range served {
+			fmt.Fprintf(&b, "ducknetview_listener_clients{local=\"%s\",netns=\"%s\",process=\"%s\"} %d\n",
+				escapeLabel(p.Local), escapeLabel(p.NetNS), escapeLabel(p.Process), p.Clients)
+		}
+
+		// The busiest few sources of each listener. A source holding a single
+		// connection is left out: it is an ordinary client, and a series per
+		// visitor would churn without bound on a public server.
+		sources := probe.SourcesByListener(info.Ports, info.Conns)
+		header := false
+		for _, p := range served {
+			n := 0
+			for _, s := range sources[probe.ListenerID(p)] {
+				if n == topSourcesMetric || s.Conns < 2 {
+					break
+				}
+				if !header {
+					metric("listener_source_connections", "Inbound connections (any state) to a TCP listener from its busiest remote addresses; top 5 per listener, sources with 2 or more.", "gauge")
+					header = true
+				}
+				fmt.Fprintf(&b, "ducknetview_listener_source_connections{local=\"%s\",netns=\"%s\",process=\"%s\",source=\"%s\"} %d\n",
+					escapeLabel(p.Local), escapeLabel(p.NetNS), escapeLabel(p.Process), escapeLabel(s.Addr), s.Conns)
+				n++
+			}
+		}
+	}
+
 	metric("connection_retransmits_total", "Retransmits summed over live TCP sockets.", "gauge")
 	fmt.Fprintf(&b, "ducknetview_connection_retransmits_total %d\n", retrans)
 
@@ -147,6 +212,9 @@ func FormatMetrics(snap probe.NetSnapshot, info probe.ConnInfo, offBaseline int,
 
 	return b.String()
 }
+
+// topSourcesMetric is how many sources per listener the exporter reports.
+const topSourcesMetric = 5
 
 // FormatTopTalkers renders the busiest processes and hosts for `--top`, from two
 // samples taken by the caller.

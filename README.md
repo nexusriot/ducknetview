@@ -27,7 +27,7 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
 - **Overview tab**
     - Hostname, uptime, current timestamp
     - Interface count (up / down) and the active refresh interval
-    - **Security summary** — at-a-glance counts of exposed listeners, public connections, watchlist hits and listeners outside the saved baseline
+    - **Security summary** — at-a-glance counts of exposed listeners, public connections (and how many of them this host opened), watchlist hits and listeners outside the saved baseline
     - **Gateway and DNS** — the default route in use and the nameservers configured, on one line. An IPv6-only host has an IPv6 default route and is reported as such, rather than being told it cannot reach anything off-link
     - **Path latency** — TCP-handshake round trip to the default gateway (and any extra targets in the config), with a short history each. A dual-stack host gets both first hops, as `gateway` and `gateway6`: they are frequently not the same box. A link-local IPv6 next hop is probed with its zone (`fe80::1%eth0`), without which it is not dialable at all
     - **Top talkers (session)** — the processes and remote hosts that have moved the most data since launch, with the session grand total
@@ -59,9 +59,11 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
     - **USER** column showing each listener's owning user, and a **UNIT** column with the owning process's systemd service or scope (`nginx.service`, `session-2.scope`) that appears when any listener has one
     - **QUEUE column** — a TCP listener's accept queue as `waiting/backlog` (Linux, from the same `sock_diag` dump as the throughput counters), amber from half full and red near the limit. A full queue is a service that is not calling `accept()` fast enough: the handshakes are done and the connections are dropped before the application ever sees them. The detail overlay shows the fill as a percentage; the column does not exist where the kernel cannot report it
     - **Baseline** — press `b` to record the current listeners as the expected set; anything outside it is flagged in red on the protocol cell, counted in the header and on the Overview, and reported by `--check-baseline`. `a` accepts just the highlighted listener into the baseline (and takes it back out), which is what you want when one new service is fine but the rest of the diff is not; `B` clears the baseline
+    - **CLIENTS column** — how many established connections each TCP listener is serving right now, which separates the service everyone uses from the one nobody does. Several sockets on one address (SO_REUSEPORT, a master and its workers) each show the shared count
+    - **Top sources** in a TCP listener's detail overlay: who is connected to it, busiest first, with connections in any state and how many are established, plus the /24 (IPv4) or /64 (IPv6) subnets that gather several addresses — how a scan rotating through a block shows up. The totals agree with CLIENTS
     - **`F` follows the highlighted listener into the connections it is serving**, which is how you find out who is actually using a service
     - Selectable list (`↑↓` moves a row cursor); copy the highlighted row with `y`
-    - **Sortable** (`s` cycles `proto → port → pid → process → user → unit → queue`, `S` reverses; queue sorts by how full, not how long)
+    - **Sortable** (`s` cycles `proto → port → pid → process → user → unit → queue → clients`, `S` reverses; queue sorts by how full, not how long)
     - Search (`/`) by port, address, protocol, service, user, unit, process name or network namespace
 
 - **Processes tab**
@@ -84,8 +86,9 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
     - **RTT and RTX columns** — smoothed round-trip time and the socket's lifetime retransmit count, both sortable. Retransmits mean loss on the path; a standing send queue (in the detail overlay) means the peer isn't draining what you hand it — together they separate "the network is bad" from "the server is slow"
     - Remote addresses are **colored by scope** (public / private / loopback), and connections that appeared since the last poll are highlighted, with a `Δ +new/-closed` counter
     - **AGE column** — how long each connection has been seen this session (tracked across polls)
+    - **DIR column** — `in` for a peer that connected to one of this host's listeners, `out` for a connection this host opened, `-` for UDP (which has no accept to tell by). On a server most rows are `in` and are dimmed; the outbound ones — what this host chose to reach — are the ones to read. `D` filters to either
     - **Watchlist** — remotes matching your configured IPs / CIDRs / regex (see config) are highlighted in magenta
-    - **Quick filters**: protocol (`p`: all/tcp/udp), IP version (`v`: all/v4/v6), state (`f`: all/established/active), public-remotes-only (`o`) and only-my-processes (`u`); ports share the `p` / `v` / `u` filters, processes share `u`
+    - **Quick filters**: protocol (`p`: all/tcp/udp), IP version (`v`: all/v4/v6), state (`f`: all/established/active), direction (`D`: all/inbound/outbound), public-remotes-only (`o`) and only-my-processes (`u`); ports share the `p` / `v` / `u` filters, processes share `u`
     - Optional **reverse DNS** for remote addresses (toggle with `r`); resolved names replace the remote IP and lookups are cached for the session
     - Optional **grouping** view (toggle with `g`): collapses connections by remote host with its throughput, connection count, per-state breakdown and the processes talking to it — sortable by traffic, which makes it a top-talkers-by-host view
     - **Closed connections** (toggle with `z`): the last 200 connections that went away, with their final byte totals, lifetime and when they closed. Answers "what was that transfer that just finished?", which a live table structurally cannot
@@ -161,7 +164,7 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
 
 - **Themes and key bindings**
     - `theme` selects `default`, `contrast` (for a light terminal or a projector, where the greys that carry most of the dimming are illegible) or `mono`. `NO_COLOR` still overrides all of them
-    - `keys` rebinds any of the 39 actions: `"closed": "Z"`. An unknown action, a reserved key (`ctrl+c`, `tab`, the arrows, the digits) or a key another action already owns is ignored rather than obeyed, so a bad config cannot leave the tool unusable — and the help overlay renders what is actually bound
+    - `keys` rebinds any of the 40 actions: `"closed": "Z"`. An unknown action, a reserved key (`ctrl+c`, `tab`, the arrows, the digits) or a key another action already owns is ignored rather than obeyed, so a bad config cannot leave the tool unusable — and the help overlay renders what is actually bound
 
 - **Persisted settings**
     - Sort keys/direction, the hide-noise / reverse-DNS / grouping / totals / tree toggles, the quick filters, the search mode, the refresh interval, the last open tab, the theme, the key bindings, the saved views and the listener baseline are saved to `ducknetview/config.json` under the user config directory (`${XDG_CONFIG_HOME:-~/.config}` on Linux, `~/Library/Application Support` on macOS) as you change them and restored on next launch. A `--daemon` session has no keyboard and never writes the file, so edits made while it runs are not reverted when it stops
@@ -200,6 +203,7 @@ Press `?` at any time for an in-app key-binding overlay. The mouse is supported 
 | `\`                  | Switch between filtering and highlighting matches |
 | `p` / `v`            | Cycle protocol / IP-version filter (Ports & Connections) |
 | `f`                  | Cycle connection state filter (Connections) |
+| `D`                  | Cycle direction filter: all / inbound / outbound (Connections) |
 | `o`                  | Toggle public-remotes-only filter (Connections) |
 | `u`                  | Toggle the only-my-processes filter (Ports / Processes / Connections) |
 | `b` / `B`            | Save / clear the listener baseline |
@@ -456,6 +460,7 @@ back to the default, so an old or hand-mangled file can't wedge the UI.
 | `proto_filter` | int | `p` | 0 all · 1 tcp · 2 udp |
 | `ipver_filter` | int | `v` | 0 all · 1 v4 · 2 v6 |
 | `conn_state_filter` | int | `f` | 0 all · 1 established · 2 active |
+| `conn_dir_filter` | int | `D` | 0 all · 1 inbound · 2 outbound |
 | `public_only` | bool | `o` | Connections with public remotes only |
 | `only_mine` | bool | `u` | Only processes owned by the current user |
 | `search_highlight` | bool | `\` | Search highlights matches instead of filtering rows |
@@ -487,9 +492,9 @@ every poll.
 a hidden column stays sortable through `s`:
 
 ```
-age  closed  conns  container  count  cpu  host  iface  life  listen  local
-mem  name  netns  owner  pid  process  procs  proto  queue  remote  rtt  rtx
-rx  state  states  svc  tx  unit  user
+age  clients  closed  conns  container  count  cpu  dir  host  iface  life
+listen  local  mem  name  netns  owner  pid  process  procs  proto  queue
+remote  rtt  rtx  rx  state  states  svc  tx  unit  user
 ```
 
 Hiding every column of a table is ignored, since an empty table reads as a bug
@@ -568,6 +573,9 @@ sub-millisecond and adds the series marked **live** below. A standalone
 | `ducknetview_listeners` | gauge | `exposure` | Listening sockets by reachability (`exposed`, `lan`, `local`, `netns` — inside another network namespace and not published on the host) |
 | `ducknetview_listeners_off_baseline` | gauge | — | Listeners not in the saved baseline; **-1 when no baseline is saved**, which is different from clean |
 | `ducknetview_connections` | gauge | `scope` | Active connections by remote scope |
+| `ducknetview_connections_by_direction` | gauge | `direction` | Active connections by who opened them: `in` (a peer, to a listener here), `out` (this host), `unknown` (UDP, which has no accept) |
+| `ducknetview_listener_clients` | gauge | `local`, `netns`, `process` | Established inbound connections a TCP listener is serving (`netns` is empty for the host's own) |
+| `ducknetview_listener_source_connections` | gauge | `local`, `netns`, `process`, `source` | Inbound connections, in any state, to a TCP listener from each of its 5 busiest remote addresses; a source with a single connection is left out, so ordinary visitors do not each become a series |
 | `ducknetview_connection_retransmits_total` | gauge | — | Retransmits summed over live TCP sockets |
 | `ducknetview_processes_with_sockets` | gauge | — | Processes holding at least one socket |
 | `ducknetview_listener_queue_ratio` | gauge | `local`, `process` | A TCP listener's accept-queue depth as a fraction of its backlog; 1 is full (Linux) |
@@ -606,7 +614,7 @@ hook or an alert rule matches on.
 | `baseline_drift` | **alert** | The session's first poll found listeners already outside the saved baseline. Once per session; the detail lists the first five |
 | `listener_moved` | info, **alert** when exposure widens | A service rebound to a different address on the same port |
 | `watchlist_hit` | **alert** | A connection matched the watchlist |
-| `new_destination` | info | First connection of the session to a public host |
+| `new_destination` | info | First connection of the session from this host to a public host. Peers connecting *in* to a listener are clients, not destinations, and are not reported — on a public server they would be every visitor |
 | `iface_added` / `iface_removed` | info / warn | An interface appeared or vanished (a VPN connecting, say) |
 | `iface_state` | info, warn on down | An interface changed up/down state |
 | `link_errors` | warn | `alert_iface_drops_per_min` exceeded on one link |
@@ -634,6 +642,8 @@ hook or an alert rule matches on.
 Only alert-level events run `--on-alert`, and only they count toward the tab
 badge and `ducknetview_alerts_total`. The `_cleared` kinds are deliberately
 info-level: they are what a pager needs to resolve an incident, not a new one.
+So the one exception is that a `_cleared` event also runs `--on-alert` when the
+breach it ends ran it, with `DNV_EVENT_LEVEL=info` to tell the two apart.
 `fanout` and `conn_growth` have no `_cleared` counterpart — a burst is a moment
 rather than a state, and no single poll can know that a scan has stopped.
 
@@ -681,7 +691,7 @@ ROADMAP.md         - the feature backlog, in priority tiers
 - Settings are persisted to `${XDG_CONFIG_HOME:-~/.config}/ducknetview/config.json` as you change them — including the quick filters, the search mode and the last open tab. Delete that file to reset to defaults; malformed contents are ignored, and out-of-range values fall back to the default rather than wedging the UI. See [Configuration](#configuration) for the full key list.
 - **Alert thresholds** have no default, because the right number is entirely site-specific; set them in the settings overlay (`,`) or by hand. See [Configuration](#configuration) for all seven rules. Each one re-fires at most once a minute per subject.
 - `--on-alert` runs its command with the event's kind, subject and detail as arguments and `DNV_EVENT_KIND/LEVEL/SUBJECT/DETAIL/AT` in the environment. It is executed directly, never through a shell, so a process name or remote address can't be interpreted as a command; a hook is given 10 seconds before it is killed.
-- The **baseline** is stored in that same file as a `"baseline"` array of `"proto|bind_address"` entries plus a `"baseline_at"` timestamp. Listeners inside other network namespaces are not part of it. UDP sockets on ephemeral ports are deliberately excluded: UDP has no LISTEN state, so every outbound DNS query would otherwise register as a new listener and leave the baseline permanently dirty. They are still shown in the Ports table, and `--check-baseline` reports how many listeners it actually compared rather than how many exist.
+- The **baseline** is stored in that same file as a `"baseline"` array of `"proto|bind_address"` entries (IPv6 bracketed, `tcp|[::]:22`; entries saved by older versions as `tcp|:::22` are still read) plus a `"baseline_at"` timestamp. Listeners inside other network namespaces are not part of it. UDP sockets on ephemeral ports are deliberately excluded: UDP has no LISTEN state, so every outbound DNS query would otherwise register as a new listener and leave the baseline permanently dirty. They are still shown in the Ports table, and `--check-baseline` reports how many listeners it actually compared rather than how many exist.
 - The **watchlist** is a `"watchlist"` array in that config file: each entry is a CIDR (`45.9.0.0/16`), a bare IP (`8.8.8.8`), or a regular expression tested against the remote IP *and* its resolved hostname (`amazonaws|\.ru$`). Matching connections are highlighted and logged as events. `w` on the Connections tab adds and removes the highlighted remote; hand-editing is only needed for CIDRs and regexes.
 - `e` exports the active tab to `ducknetview_<tab>_<timestamp>.csv` in the current working directory.
 - Service names come from `/etc/services` when readable, with a small built-in fallback for common ports.

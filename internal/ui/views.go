@@ -47,6 +47,7 @@ type savedView struct {
 	ProtoFilter     int    `json:"proto_filter,omitempty"`
 	IPVerFilter     int    `json:"ipver_filter,omitempty"`
 	ConnStateFilter int    `json:"conn_state_filter,omitempty"`
+	ConnDirFilter   int    `json:"conn_dir_filter,omitempty"`
 	PublicOnly      bool   `json:"public_only,omitempty"`
 	OnlyMine        bool   `json:"only_mine,omitempty"`
 	IfaceFilter     string `json:"iface_filter,omitempty"`
@@ -87,6 +88,7 @@ func (m Model) captureView(name string) savedView {
 		ProtoFilter:     m.protoFilter,
 		IPVerFilter:     m.ipVerFilter,
 		ConnStateFilter: m.connStateFilter,
+		ConnDirFilter:   m.connDirFilter,
 		PublicOnly:      m.publicOnly,
 		OnlyMine:        m.onlyMine,
 		IfaceFilter:     m.ifaceFilter,
@@ -126,6 +128,7 @@ func (m *Model) applyView(v savedView) {
 	m.protoFilter = clampInt(v.ProtoFilter, 0, 2)
 	m.ipVerFilter = clampInt(v.IPVerFilter, 0, 2)
 	m.connStateFilter = clampInt(v.ConnStateFilter, 0, 2)
+	m.connDirFilter = clampInt(v.ConnDirFilter, 0, 2)
 	m.eventLevelFilter = clampInt(v.EventLevel, 0, 2)
 	m.publicOnly, m.onlyMine = v.PublicOnly, v.OnlyMine
 	m.ifaceFilter = v.IfaceFilter
@@ -328,6 +331,9 @@ func describeView(v savedView) string {
 		parts = append(parts, "established")
 	case 2:
 		parts = append(parts, "active")
+	}
+	if d := dirFilterLabel(v.ConnDirFilter); d != "" {
+		parts = append(parts, d)
 	}
 	if v.PublicOnly {
 		parts = append(parts, "public")

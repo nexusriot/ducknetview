@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"syscall"
 	"testing"
@@ -1280,5 +1281,72 @@ func TestHelpShowsBoundKeys(t *testing.T) {
 	}
 	if !strings.Contains(txt, "your own bindings") {
 		t.Error("the help overlay does not say the bindings are customised")
+	}
+}
+
+// A frame taller or wider than the terminal scrolls it, and Bubble Tea's
+// renderer, which only rewrites lines it believes changed, then leaves the
+// screen garbled even after the window grows back (seen on a real host after a
+// resize to 30x8 and back). Every frame must fit the window, at any size, on
+// every tab, including after shrinking and growing again.
+func TestFrameNeverExceedsWindow(t *testing.T) {
+	sizes := [][2]int{{160, 40}, {30, 8}, {5, 3}, {20, 1}, {80, 24}, {160, 40}}
+	for startTab := tab(0); startTab < tabCount; startTab++ {
+		m := smokeModel()
+		m.activeTab = startTab
+		for _, sz := range sizes {
+			out, _ := m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+			m = out.(Model)
+			lines := strings.Split(stripANSI(m.View()), "\n")
+			if len(lines) > sz[1] {
+				t.Errorf("tab %v at %dx%d: %d lines", startTab, sz[0], sz[1], len(lines))
+			}
+			for _, l := range lines {
+				if n := lipgloss.Width(l); n > sz[0] {
+					t.Errorf("tab %v at %dx%d: line %d cells wide: %q", startTab, sz[0], sz[1], n, l)
+					break
+				}
+			}
+		}
+	}
+}
+
+// A socket enumeration that outlasts the poll interval (1300 sockets on a
+// 1-CPU host) must not have a second one started behind it: the older result
+// could land last and its byte deltas would be counted twice.
+func TestNoOverlappingSocketFetches(t *testing.T) {
+	m := NewModel()
+	m.lastConnFetch = time.Time{}
+	out, _ := m.Update(tickMsg(time.Now()))
+	m = out.(Model)
+	if !m.connBusy {
+		t.Fatal("a tick past the socket interval did not start a fetch")
+	}
+	first := m.lastConnFetch
+
+	m.lastConnFetch = first.Add(-time.Hour) // interval long elapsed, fetch still running
+	stale := m.lastConnFetch
+	out, _ = m.Update(tickMsg(time.Now()))
+	m = out.(Model)
+	if !m.lastConnFetch.Equal(stale) {
+		t.Fatal("a second fetch was started while the first was still running")
+	}
+	out, _ = m.Update(keyMsg("R"))
+	m = out.(Model)
+	if !m.connBusy {
+		t.Fatal("R released the in-flight guard")
+	}
+
+	out, _ = m.Update(connInfoMsg(probe.ConnInfo{}))
+	m = out.(Model)
+	if m.connBusy {
+		t.Fatal("the result did not release the guard")
+	}
+
+	m.connBusy = true
+	out, _ = m.Update(connFetchErrMsg{errors.New("boom")})
+	m = out.(Model)
+	if m.connBusy || m.err == nil {
+		t.Fatal("a failed fetch must release the guard and report the error")
 	}
 }

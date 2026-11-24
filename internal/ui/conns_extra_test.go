@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"context"
 	"strconv"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nexusriot/ducknetview/internal/probe"
 )
@@ -61,5 +64,89 @@ func TestDNSCachePruning(t *testing.T) {
 	}
 	if len(m.dnsTried) > 10 {
 		t.Errorf("tried-set still holds %d entries", len(m.dnsTried))
+	}
+}
+
+// manyRemotes builds n connections, each to its own public remote.
+func manyRemotes(n int) []probe.Conn {
+	out := make([]probe.Conn, n)
+	for i := range out {
+		out[i] = conn(int32(100+i%50), "p2p", "10.0.0.1:"+strconv.Itoa(1024+i%60000),
+			"203."+strconv.Itoa(i/65536%256)+"."+strconv.Itoa(i/256%256)+"."+strconv.Itoa(i%256)+":443", 0, 0)
+	}
+	return out
+}
+
+// A host with thousands of peers (an i2p router had ~1100 on the host this was
+// tested on) used to get one goroutine and one DNS query per address at once,
+// and each reply re-rendered the table. Lookups go out as one bounded batch at
+// a time, the next only once the previous has returned.
+func TestRevDNSLookupsAreBatched(t *testing.T) {
+	var mu sync.Mutex
+	inFlight, peak, calls := 0, 0, 0
+	orig := lookupAddr
+	defer func() { lookupAddr = orig }()
+	lookupAddr = func(ctx context.Context, ip string) ([]string, error) {
+		mu.Lock()
+		inFlight++
+		calls++
+		peak = max(peak, inFlight)
+		mu.Unlock()
+		time.Sleep(time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return []string{"h-" + ip + "."}, nil
+	}
+
+	m := eventsModel()
+	m.connsRevDNS = true
+	m.conns = manyRemotes(1000)
+
+	cmds := m.kickConnLookups()
+	if len(cmds) != 1 {
+		t.Fatalf("kick returned %d commands, want one batch", len(cmds))
+	}
+	if again := m.kickConnLookups(); len(again) != 0 {
+		t.Fatal("a second batch started while the first was in flight")
+	}
+
+	msg := cmds[0]()
+	batch, ok := msg.(dnsBatchMsg)
+	if !ok {
+		t.Fatalf("batch command returned %T", msg)
+	}
+	if len(batch.results) != dnsBatchMax || calls != dnsBatchMax {
+		t.Fatalf("batch resolved %d (%d calls), want %d", len(batch.results), calls, dnsBatchMax)
+	}
+	if peak > dnsWorkers {
+		t.Errorf("%d lookups in flight at once, want at most %d", peak, dnsWorkers)
+	}
+
+	out, next := m.Update(batch)
+	m = out.(Model)
+	// The next batch is chained as soon as this one returns, so the model is
+	// busy again — with exactly one batch in flight.
+	if next == nil || !m.dnsBusy {
+		t.Error("the next batch was not chained after the first returned")
+	}
+	ip := stripPort(m.conns[0].Remote)
+	if m.dnsCache[ip] != "h-"+ip {
+		t.Errorf("cache[%s] = %q, want the resolved name", ip, m.dnsCache[ip])
+	}
+}
+
+// Filtering used to call anyNetNS (a scan of every socket) once per row, which
+// made every render quadratic in the number of connections.
+func TestFilterIsNotQuadratic(t *testing.T) {
+	m := eventsModel()
+	m.conns = manyRemotes(20000)
+	m.connsQuery = "p2p"
+	start := time.Now()
+	if got := len(m.filteredConns()); got != 20000 {
+		t.Fatalf("filtered %d rows, want 20000", got)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("filtering 20000 connections took %s", d)
 	}
 }

@@ -424,3 +424,26 @@ func TestProcUnitLabel(t *testing.T) {
 		}
 	}
 }
+
+// Every new public remote is remembered so it is reported once; on a busy
+// server that set grew without bound for the life of the daemon.
+func TestDstSeenIsBounded(t *testing.T) {
+	m := eventsModel()
+	m = feed(t, m, nil, nil)
+	for round := 0; round < 3; round++ {
+		conns := manyRemotes(dstSeenMax/2 + 1000)
+		for i := range conns { // a fresh set of peers every round
+			conns[i].Remote = "198." + strconv.Itoa(round+10) + "." + strconv.Itoa(i/256%256) + "." + strconv.Itoa(i%256) + ":443"
+		}
+		m = feed(t, m, nil, conns)
+	}
+	if n := len(m.dstSeen); n > dstSeenMax {
+		t.Fatalf("dstSeen holds %d remotes, cap is %d", n, dstSeenMax)
+	}
+	// What is still connected must still be remembered, or it would be
+	// reported again on the next poll.
+	last := m.conns[0].Remote
+	if !m.dstSeen[stripPort(last)] {
+		t.Errorf("a live remote %s was forgotten", last)
+	}
+}

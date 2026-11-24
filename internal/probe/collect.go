@@ -13,7 +13,7 @@ import (
 )
 
 // ConnInfo bundles the three connection-derived views so that a single
-// gnet.Connections("all") enumeration can feed all of them.
+// gnet.Connections("inet") enumeration can feed all of them.
 type ConnInfo struct {
 	Ports []ListenPort
 	Procs []ProcNet
@@ -59,13 +59,16 @@ func truncateProcs(procs []ProcNet, procBytes map[int32]uint64, procLimit int) [
 // Collect enumerates all sockets exactly once and derives listening ports,
 // active connections and per-process connection counts from that single pass,
 // sharing one process-name cache across all three. This replaces three separate
-// gnet.Connections("all") calls with one.
+// gnet.Connections("inet") calls with one.
 //
 // procLimit is a soft cap on the number of processes returned (<= 0 means no
 // limit): up to byteRankBonus further processes are kept when they are moving
 // data, so the heaviest transfer on the host can never be truncated away.
 func Collect(procLimit int) (ConnInfo, error) {
-	raw, err := gnet.Connections("all")
+	// "inet", not "all": "all" includes AF_UNIX sockets, which are never shown
+	// but were counted into each process's ConnCount — systemd and dbus ranked
+	// above real network processes, and unix-socket churn tripped alerts.
+	raw, err := gnet.ConnectionsWithoutUids("inet")
 	if err != nil {
 		return ConnInfo{}, err
 	}
@@ -143,6 +146,7 @@ func Collect(procLimit int) (ConnInfo, error) {
 
 	nsStatus := b.addNamespaces(procRoot)
 	ports, conns, procMap := b.ports, b.conns, b.procMap
+	ClassifyDirections(ports, conns)
 
 	// Bytes moved per process, used to make sure the truncation below cannot
 	// drop the host's heaviest transfer.
@@ -228,7 +232,7 @@ func (b *connBuilder) add(raw []gnet.ConnectionStat, netns string) {
 		if isListening(c) {
 			b.ports = append(b.ports, ListenPort{
 				Proto:   connProto(c),
-				Local:   fmt.Sprintf("%s:%d", c.Laddr.IP, c.Laddr.Port),
+				Local:   JoinHostPort(c.Laddr.IP, int(c.Laddr.Port)),
 				PID:     c.Pid,
 				Process: b.nameOf(c.Pid),
 				User:    b.userOf(c.Pid),
@@ -244,8 +248,8 @@ func (b *connBuilder) add(raw []gnet.ConnectionStat, netns string) {
 			}
 			b.conns = append(b.conns, Conn{
 				Proto:   connProto(c),
-				Local:   fmt.Sprintf("%s:%d", c.Laddr.IP, c.Laddr.Port),
-				Remote:  fmt.Sprintf("%s:%d", c.Raddr.IP, c.Raddr.Port),
+				Local:   JoinHostPort(c.Laddr.IP, int(c.Laddr.Port)),
+				Remote:  JoinHostPort(c.Raddr.IP, int(c.Raddr.Port)),
 				State:   state,
 				PID:     c.Pid,
 				Process: b.nameOf(c.Pid),

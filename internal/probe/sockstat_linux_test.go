@@ -4,6 +4,7 @@ package probe
 
 import (
 	"encoding/binary"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -168,5 +169,73 @@ func TestParseDiagMessageListener(t *testing.T) {
 	}
 	if st.RecvQ != 12 || st.SendQ != 128 {
 		t.Errorf("queue = %d/%d, want 12/128", st.RecvQ, st.SendQ)
+	}
+}
+
+// Each family's dump must carry its own sequence number and must not ask for
+// TIME_WAIT sockets, which have no tcp_info and only burn the read budget on a
+// busy host.
+func TestDiagRequestSeqAndStates(t *testing.T) {
+	v4, v6 := diagRequest(syscall.AF_INET), diagRequest(syscall.AF_INET6)
+	s4 := binary.NativeEndian.Uint32(v4[8:12])
+	s6 := binary.NativeEndian.Uint32(v6[8:12])
+	if s4 == s6 {
+		t.Fatalf("both families use sequence %d; a stale v4 tail would be read as the v6 reply", s4)
+	}
+	if s4 != diagSeq(syscall.AF_INET) || s6 != diagSeq(syscall.AF_INET6) {
+		t.Errorf("sequence numbers %d/%d do not match diagSeq", s4, s6)
+	}
+	states := binary.NativeEndian.Uint32(v4[syscall.SizeofNlMsghdr+4:])
+	if states&(1<<tcpStateTimeWait) != 0 {
+		t.Error("dump asks for TIME_WAIT sockets")
+	}
+	for _, st := range []uint{1 /*ESTABLISHED*/, tcpStateListen, 8 /*CLOSE_WAIT*/} {
+		if states&(1<<st) == 0 {
+			t.Errorf("dump does not ask for state %d", st)
+		}
+	}
+}
+
+// A reply left queued by an abandoned dump (another sequence number) must be
+// skipped rather than ending this dump at its NLMSG_DONE. Driven over a real
+// socketpair so dumpTCPDiagOn's read loop runs unmodified.
+func TestDumpIgnoresStaleReplies(t *testing.T) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET, 0)
+	if err != nil {
+		t.Skipf("socketpair: %v", err)
+	}
+	defer syscall.Close(fds[0])
+	defer syscall.Close(fds[1])
+
+	nlmsg := func(typ uint16, seq uint32, body []byte) []byte {
+		b := make([]byte, syscall.SizeofNlMsghdr+len(body))
+		binary.NativeEndian.PutUint32(b[0:4], uint32(len(b)))
+		binary.NativeEndian.PutUint16(b[4:6], typ)
+		binary.NativeEndian.PutUint32(b[8:12], seq)
+		copy(b[syscall.SizeofNlMsghdr:], body)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	seq := diagSeq(syscall.AF_INET6)
+	stale := nlmsg(syscall.NLMSG_DONE, diagSeq(syscall.AF_INET), make([]byte, 4))
+	body := diagMessage([4]byte{10, 0, 0, 5}, [4]byte{8, 8, 8, 8}, 1234, 443, tcpInfoMinLen, 10, 20, 0)
+	fresh := append(nlmsg(sockDiagByFamily, seq, body), nlmsg(syscall.NLMSG_DONE, seq, make([]byte, 4))...)
+	// The fake "kernel" side: the request is read and discarded, then the
+	// stale tail and this dump's reply arrive.
+	for _, m := range [][]byte{stale, fresh} {
+		if _, err := syscall.Write(fds[1], m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out := map[string]SockStat{}
+	// Sendto on a connected socketpair ignores the netlink address.
+	if err := dumpTCPDiagOn(fds[0], syscall.AF_INET6, out); err != nil {
+		t.Fatalf("dump: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("got %d sockets, want the 1 in this dump's reply (stale DONE ended it early?)", len(out))
 	}
 }

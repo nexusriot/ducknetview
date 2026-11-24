@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -19,32 +20,71 @@ type dnsMsg struct {
 	name string
 }
 
-func lookupAddrCmd(ip string) tea.Cmd {
+// dnsBatchMsg carries the results of one batch of reverse-DNS lookups.
+type dnsBatchMsg struct {
+	results []dnsMsg
+}
+
+const (
+	// dnsBatchMax is how many addresses one batch resolves. The rest wait for
+	// the next poll: a host with thousands of peers used to get one goroutine
+	// and one DNS query per address at once, and each reply re-rendered the
+	// whole table on the UI goroutine — minutes of a frozen TUI.
+	dnsBatchMax = 64
+	// dnsWorkers bounds the lookups in flight within a batch.
+	dnsWorkers = 8
+	// dnsTimeout bounds one lookup.
+	dnsTimeout = 1500 * time.Millisecond
+)
+
+// lookupAddr is the resolver, a variable so tests need no network.
+var lookupAddr = func(ctx context.Context, ip string) ([]string, error) {
+	return net.DefaultResolver.LookupAddr(ctx, ip)
+}
+
+func resolveOne(ip string) dnsMsg {
+	ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
+	defer cancel()
+	names, err := lookupAddr(ctx, ip)
+	if err != nil || len(names) == 0 {
+		return dnsMsg{ip: ip, name: ""}
+	}
+	return dnsMsg{ip: ip, name: strings.TrimSuffix(names[0], ".")}
+}
+
+// lookupBatchCmd resolves ips with at most dnsWorkers lookups in flight and
+// reports them all in one message, so the table is re-rendered once per batch
+// rather than once per address.
+func lookupBatchCmd(ips []string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
-		names, err := net.DefaultResolver.LookupAddr(ctx, ip)
-		if err != nil || len(names) == 0 {
-			return dnsMsg{ip: ip, name: ""}
+		out := make([]dnsMsg, len(ips))
+		sem := make(chan struct{}, dnsWorkers)
+		var wg sync.WaitGroup
+		for i, ip := range ips {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(i int, ip string) {
+				defer func() { <-sem; wg.Done() }()
+				out[i] = resolveOne(ip)
+			}(i, ip)
 		}
-		return dnsMsg{ip: ip, name: strings.TrimSuffix(names[0], ".")}
+		wg.Wait()
+		return dnsBatchMsg{results: out}
 	}
 }
 
-// stripPort removes the port suffix from "ip:port" / "[v6]:port" / "v6:port".
-// gopsutil emits IPv6 unbracketed, e.g. "::1:443" — last-colon split still gives "::1".
+// stripPort removes the port from an endpoint, leaving the bare IP (no
+// brackets) that the DNS cache, the watchlist and IPScope are keyed by.
 func stripPort(hp string) string {
-	i := strings.LastIndex(hp, ":")
-	if i < 0 {
-		return hp
-	}
-	return hp[:i]
+	host, _ := probe.SplitHostPort(hp)
+	return host
 }
 
-// kickConnLookups schedules reverse-DNS lookups for every unique remote IP in
-// the current snapshot that hasn't been tried yet. Idempotent.
+// kickConnLookups schedules reverse-DNS lookups for remote IPs in the current
+// snapshot that haven't been tried yet: one batch of at most dnsBatchMax at a
+// time, with the rest picked up on later polls once it returns. Idempotent.
 func (m *Model) kickConnLookups() []tea.Cmd {
-	if !m.connsRevDNS {
+	if !m.connsRevDNS || m.dnsBusy {
 		return nil
 	}
 	if m.dnsCache == nil {
@@ -53,21 +93,23 @@ func (m *Model) kickConnLookups() []tea.Cmd {
 	if m.dnsTried == nil {
 		m.dnsTried = map[string]bool{}
 	}
-	var cmds []tea.Cmd
-	seen := map[string]bool{}
+	var ips []string
 	for _, c := range m.conns {
+		if len(ips) >= dnsBatchMax {
+			break
+		}
 		ip := stripPort(c.Remote)
-		if ip == "" || ip == "0.0.0.0" || ip == "::" {
+		if ip == "" || ip == "0.0.0.0" || ip == "::" || m.dnsTried[ip] {
 			continue
 		}
-		if seen[ip] || m.dnsTried[ip] {
-			continue
-		}
-		seen[ip] = true
 		m.dnsTried[ip] = true
-		cmds = append(cmds, lookupAddrCmd(ip))
+		ips = append(ips, ip)
 	}
-	return cmds
+	if len(ips) == 0 {
+		return nil
+	}
+	m.dnsBusy = true
+	return []tea.Cmd{lookupBatchCmd(ips)}
 }
 
 // dnsCacheMax bounds the reverse-DNS caches. They are keyed by remote IP, so a
@@ -102,18 +144,13 @@ func (m *Model) pruneDNSCache(conns []probe.Conn) {
 
 // dnsDisplay returns the host portion to display for a remote "ip:port",
 // substituting the resolved name when reverse-DNS is enabled and known.
-func (m Model) dnsDisplay(remote string) string {
+func (m *Model) dnsDisplay(remote string) string {
 	if !m.connsRevDNS || m.dnsCache == nil {
 		return remote
 	}
-	i := strings.LastIndex(remote, ":")
-	if i < 0 {
-		return remote
-	}
-	ip := remote[:i]
-	port := remote[i:]
+	ip, port := probe.SplitHostPort(remote)
 	if name, ok := m.dnsCache[ip]; ok && name != "" {
-		return name + port
+		return name + ":" + strconv.Itoa(port)
 	}
 	return remote
 }

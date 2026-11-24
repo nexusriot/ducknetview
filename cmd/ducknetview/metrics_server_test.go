@@ -211,3 +211,47 @@ func TestServeMetricsReportsATakenPort(t *testing.T) {
 		t.Error("serveMetrics accepted a port it cannot bind")
 	}
 }
+
+// blockingSession models Bubble Tea's real Program.Send, which blocks until the
+// update loop takes the message. A wedged loop must not hang the scrape.
+type blockingSession struct {
+	release chan struct{}
+	mu      sync.Mutex
+	sends   int
+}
+
+func (b *blockingSession) Send(tea.Msg) {
+	b.mu.Lock()
+	b.sends++
+	b.mu.Unlock()
+	<-b.release
+}
+
+func TestMetricsScrapeSurvivesBlockingSend(t *testing.T) {
+	old := statsTimeout
+	statsTimeout = 20 * time.Millisecond
+	defer func() { statsTimeout = old }()
+
+	b := &blockingSession{release: make(chan struct{})}
+	defer close(b.release)
+	c := &metricsCache{}
+	c.attach(b)
+
+	for i := 0; i < 2; i++ {
+		c.mu.Lock()
+		c.at = time.Time{} // defeat the cache: every scrape must reach produce
+		c.mu.Unlock()
+		done := make(chan error, 1)
+		go func() { _, err := c.get(); done <- err }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("scrape %d hung on a session whose Send blocks", i+1)
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sends != 1 {
+		t.Errorf("%d requests sent to a stuck session, want 1 (the rest should not pile up)", b.sends)
+	}
+}

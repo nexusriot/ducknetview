@@ -25,10 +25,27 @@ type SockStat struct {
 	SendQ   uint32
 }
 
-// SplitHostPort splits an "ip:port" string as produced by gopsutil, where IPv6
-// addresses are unbracketed (e.g. "::1:443"). The port is 0 when absent or
+// SplitHostPort splits an "ip:port" endpoint. IPv6 is bracketed, "[::1]:443",
+// as JoinHostPort writes it; the unbracketed "::1:443" that versions before
+// 0.x wrote (and older snapshots still carry) is read too, by its last colon.
+// The host is returned without brackets. The port is 0 when absent or
 // unparseable.
 func SplitHostPort(hp string) (string, int) {
+	if strings.HasPrefix(hp, "[") {
+		end := strings.IndexByte(hp, ']')
+		if end < 0 {
+			return hp, 0
+		}
+		host, rest := hp[1:end], hp[end+1:]
+		if !strings.HasPrefix(rest, ":") {
+			return host, 0
+		}
+		port, err := strconv.Atoi(rest[1:])
+		if err != nil {
+			return host, 0
+		}
+		return host, port
+	}
 	i := strings.LastIndex(hp, ":")
 	if i < 0 {
 		return hp, 0
@@ -38,6 +55,45 @@ func SplitHostPort(hp string) (string, int) {
 		return hp[:i], 0
 	}
 	return hp[:i], port
+}
+
+// JoinHostPort writes an endpoint, bracketing an IPv6 host. Unbracketed,
+// "::1:8080" could be ::1 port 8080 or ::1:8080 with the port missing, and
+// ":::22" is unreadable at a glance.
+func JoinHostPort(host string, port int) string {
+	if strings.IndexByte(host, ':') >= 0 {
+		return "[" + host + "]:" + strconv.Itoa(port)
+	}
+	return host + ":" + strconv.Itoa(port)
+}
+
+// CanonicalHostPort rewrites an endpoint in the old unbracketed IPv6 form as
+// JoinHostPort writes it. Anything already canonical, and anything that is
+// not an endpoint at all, comes back unchanged.
+func CanonicalHostPort(hp string) string {
+	if hp == "" || hp[0] == '[' || strings.Count(hp, ":") < 2 {
+		return hp
+	}
+	host, port := SplitHostPort(hp)
+	if net.ParseIP(host) == nil {
+		return hp
+	}
+	return JoinHostPort(host, port)
+}
+
+// CanonicalAddrs rewrites every endpoint in an enumeration with
+// CanonicalHostPort, so a snapshot or a remote host from an older version
+// keys, matches and displays exactly like a live one. Cheap when there is
+// nothing to do, and idempotent.
+func CanonicalAddrs(ports []ListenPort, conns []Conn) {
+	for i := range ports {
+		ports[i].Local = CanonicalHostPort(ports[i].Local)
+		ports[i].Published = CanonicalHostPort(ports[i].Published)
+	}
+	for i := range conns {
+		conns[i].Local = CanonicalHostPort(conns[i].Local)
+		conns[i].Remote = CanonicalHostPort(conns[i].Remote)
+	}
 }
 
 // normalizeHostPort canonicalizes an "ip:port" pair so that the same socket
@@ -53,7 +109,7 @@ func normalizeHostPort(hp string) string {
 			host = ip.String()
 		}
 	}
-	return host + ":" + strconv.Itoa(port)
+	return JoinHostPort(host, port)
 }
 
 // SockKey is the lookup key for a connection's kernel counters, built from its
