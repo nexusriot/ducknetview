@@ -57,10 +57,13 @@ func TestHelpOverlayShowsEveryReboundKey(t *testing.T) {
 	// it rather than the default.
 	letters := "abcdefghijklmnopqrstuvwxyz"
 	overrides := map[string]string{}
+	mods := []string{"alt+", "ctrl+alt+", "alt+shift+", "ctrl+alt+shift+"}
 	i := 0
 	for _, action := range Actions() {
 		// Alt-prefixed keys collide with nothing and are never reserved.
-		overrides[action] = "alt+" + string(letters[i%len(letters)]) + strings.Repeat("'", i/len(letters))
+		// When the letters run out the next modifier set takes over, so every
+		// key stays one a keyboard can really send.
+		overrides[action] = mods[i/len(letters)%len(mods)] + string(letters[i%len(letters)])
 		i++
 	}
 

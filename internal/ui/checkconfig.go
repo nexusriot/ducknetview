@@ -238,7 +238,7 @@ func checkLists(c *config, add, warn func(key, value, detail string), deep bool)
 		t := strings.TrimSpace(target)
 		if !dialable(t) {
 			add("latency_targets", target,
-				"not a host:port, so it can never be measured and shows as unusable")
+				"not a host:port with a real port (1-65535 or a service name), so it can never be measured and shows as unusable")
 			continue
 		}
 		// A host that does not resolve is worth saying, but is not an error:
@@ -352,6 +352,9 @@ func checkAppearance(c *config, add func(key, value, detail string), deep bool) 
 		case reservedKeys[key]:
 			add("keys", action+" = "+key,
 				"that key is reserved for navigation and quitting, so the binding is ignored")
+		case !validKeyName(key):
+			add("keys", action+" = "+key,
+				"not a key a keyboard can send (one character, or a name like enter or f5, optionally with ctrl+/alt+/shift+), so the binding is ignored and the default key stays")
 		default:
 			if other, clash := seen[key]; clash {
 				add("keys", action+" = "+key,

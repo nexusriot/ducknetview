@@ -101,6 +101,18 @@ func main() {
 	if *daemon && *fromFile != "" {
 		fatal("--daemon monitors this host; it cannot be combined with --from")
 	}
+	// Checked here rather than where the TUI consumes it: --once, --json,
+	// --daemon and the rest never look at --tab, and a typo that is silently
+	// accepted by them is a typo that goes unnoticed in a script.
+	if *startTab != "" && !ui.IsTab(*startTab) {
+		fatal("unknown tab %q (want one of: %s)", *startTab, strings.Join(ui.TabNames(), ", "))
+	}
+	if *startView != "" && !ui.HasView(*startView) {
+		if names := ui.ViewNames(); len(names) > 0 {
+			fatal("unknown view %q (saved: %s)", *startView, strings.Join(names, ", "))
+		}
+		fatal("no views are saved — set the screen up and press V to save one")
+	}
 
 	if *checkConfig {
 		os.Exit(runCheckConfig())

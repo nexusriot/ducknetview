@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"time"
 
 	"github.com/nexusriot/ducknetview/internal/probe"
@@ -84,7 +85,52 @@ func decodeSnapshot(b []byte) (Snapshot, error) {
 	if s.Hostname == "" && len(s.Interfaces) == 0 && len(s.Connections) == 0 {
 		return Snapshot{}, fmt.Errorf("snapshot contains no data")
 	}
+	// A snapshot is written by another host — or by anyone who can edit a file
+	// — and everything in it ends up on this terminal, so it is cleaned on the
+	// way in rather than at each of the places that draw it.
+	sanitizeStrings(reflect.ValueOf(&s).Elem())
 	return s, nil
+}
+
+// sanitizeStrings applies probe.SafeText to every string reachable from v. A
+// walk over the whole snapshot, rather than a list of the fields known to hold
+// names today, is what keeps a field added next year from being the one that
+// was forgotten.
+func sanitizeStrings(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		if v.CanSet() {
+			v.SetString(probe.SafeText(v.String()))
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if f := v.Field(i); f.CanSet() {
+				sanitizeStrings(f)
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			sanitizeStrings(v.Index(i))
+		}
+	case reflect.Ptr:
+		if !v.IsNil() {
+			sanitizeStrings(v.Elem())
+		}
+	case reflect.Map:
+		for _, key := range v.MapKeys() {
+			val := reflect.New(v.Type().Elem()).Elem()
+			val.Set(v.MapIndex(key))
+			sanitizeStrings(val)
+			newKey := key
+			if key.Kind() == reflect.String {
+				newKey = reflect.ValueOf(probe.SafeText(key.String())).Convert(key.Type())
+			}
+			if newKey.Interface() != key.Interface() {
+				v.SetMapIndex(key, reflect.Value{})
+			}
+			v.SetMapIndex(newKey, val)
+		}
+	}
 }
 
 // marshalSnapshot is what --json writes, in one place so a test can assert on

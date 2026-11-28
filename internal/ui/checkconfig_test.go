@@ -379,3 +379,66 @@ func TestCheckConfigCaseVariantKeyIsWarning(t *testing.T) {
 		t.Errorf("report:\n%s", out)
 	}
 }
+
+// A binding to something no keyboard sends can never fire — and because a
+// rebound action gives up its default key, accepting it would silently
+// disable the action. The check names it, and the keymap leaves the default
+// where it was.
+func TestUnpressableKeyBindingIsReportedAndIgnored(t *testing.T) {
+	writeRawConfig(t, `{"keys": {"copy": "zz", "export": "control-x", "closed": "ctrl+g", "events-level": "f5"}}`)
+
+	joined := strings.Join(problemStrings(CheckConfig()), "\n")
+	for _, want := range []string{"copy = zz", "export = control-x"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
+	}
+	for _, fine := range []string{"closed = ctrl+g", "events-level = f5"} {
+		if strings.Contains(joined, fine) {
+			t.Errorf("%q is a real key and must not be reported:\n%s", fine, joined)
+		}
+	}
+
+	km := newKeymap(map[string]string{"copy": "zz", "closed": "ctrl+g"})
+	if got := km.toDefault[defaultKeys["copy"]]; got != defaultKeys["copy"] {
+		t.Errorf("a bad binding took the default key away: %q still maps to %q", defaultKeys["copy"], got)
+	}
+	if _, bound := km.toDefault["zz"]; bound {
+		t.Error("the unpressable key was entered in the keymap")
+	}
+	if got := km.toDefault["ctrl+g"]; got != defaultKeys["closed"] {
+		t.Errorf("ctrl+g maps to %q, want the closed action's key", got)
+	}
+}
+
+func TestValidKeyName(t *testing.T) {
+	for _, ok := range []string{"x", "X", "?", "+", "é", "ctrl+x", "alt+x", "ctrl+alt+x", "shift+tab", "enter", "f1", "f20", "ctrl+up", "pgdown", "space"} {
+		if !validKeyName(ok) {
+			t.Errorf("%q should be valid", ok)
+		}
+	}
+	for _, bad := range []string{"", "zz", "control-x", "ctrl+", "ctrl+xx", "f21", "f0", "Enter ", "ctrl+ctrl+"} {
+		if validKeyName(bad) {
+			t.Errorf("%q should be invalid", bad)
+		}
+	}
+}
+
+func TestHasViewMatchesTheWayViewDoes(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeRawConfig(t, `{"views":[{"name":"VPN","tab":4},{"name":"  ","tab":1}]}`)
+	for _, name := range []string{"VPN", "vpn", " vpn "} {
+		if !HasView(name) {
+			t.Errorf("HasView(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", "other", "vp"} {
+		if HasView(name) {
+			t.Errorf("HasView(%q) = true, want false", name)
+		}
+	}
+	writeRawConfig(t, `{not json`)
+	if HasView("vpn") {
+		t.Error("a config that cannot be read has no views")
+	}
+}

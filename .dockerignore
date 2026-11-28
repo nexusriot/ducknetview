@@ -1,0 +1,20 @@
+# The e2e image copies the whole tree (`COPY . .`) and builds the binary inside
+# it, so anything a developer has left lying around would otherwise be sent to
+# the daemon on every run and baked into the image: the 25 MB of packages and
+# cross-builds under build/, a stale ducknetview binary that is not the one the
+# image builds, exported CSVs that describe the developer's own host, and the
+# history. Keep this in step with .gitignore.
+.git
+.github
+build
+coverage.out
+ducknetview
+cmd/ducknetview/ducknetview
+ducknetview_*.csv
+*.prof
+*.test
+*.exe
+.idea
+.vscode
+.claude
+resources

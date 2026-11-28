@@ -114,3 +114,33 @@ func TestUsageFlushIsIncremental(t *testing.T) {
 		t.Errorf("curl booked %d, want 1500", got)
 	}
 }
+
+// A loopback byte went nowhere: it is neither data the host used nor, since
+// the kernel reports it on both ends of the socket, something to count once.
+// The session totals, the daily history and the per-host table all feed the
+// "where did the data go" answer, so none of them may include it.
+func TestTotalsIgnoreLoopbackTraffic(t *testing.T) {
+	m := routesModel()
+	now := time.Now()
+
+	for _, remote := range []string{"127.0.0.1:5432", "127.8.9.1:80", "::1:9050", "0.0.0.0:0"} {
+		m.addTotals(probe.Conn{PID: 10, Process: "postgres", Remote: remote}, 1_000_000, 1_000_000, now)
+	}
+	if m.sessionTotal.rx != 0 || m.sessionTotal.tx != 0 {
+		t.Errorf("session total counted loopback: %+v", m.sessionTotal)
+	}
+	if len(m.hostTotals) != 0 || len(m.procTotals) != 0 {
+		t.Errorf("talker tables counted loopback: hosts=%v procs=%v", m.hostTotals, m.procTotals)
+	}
+	if m.usagePending.total.any() {
+		t.Errorf("usage history would record loopback: %+v", m.usagePending.total)
+	}
+
+	// Anything that does leave the host is still counted, including a private
+	// address: that one crosses a real link.
+	m.addTotals(probe.Conn{PID: 11, Process: "curl", Remote: "10.1.2.3:443"}, 4096, 1024, now)
+	m.addTotals(probe.Conn{PID: 12, Process: "curl", Remote: "8.8.8.8:443"}, 4096, 1024, now)
+	if m.sessionTotal.rx != 8192 || m.sessionTotal.tx != 2048 {
+		t.Errorf("session total = %+v, want 8192 rx / 2048 tx", m.sessionTotal)
+	}
+}

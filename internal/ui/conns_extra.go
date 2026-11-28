@@ -27,7 +27,8 @@ func lookupAddrCmd(ip string) tea.Cmd {
 		if err != nil || len(names) == 0 {
 			return dnsMsg{ip: ip, name: ""}
 		}
-		return dnsMsg{ip: ip, name: strings.TrimSuffix(names[0], ".")}
+		// A PTR record is chosen by whoever owns the address range.
+		return dnsMsg{ip: ip, name: probe.SafeText(strings.TrimSuffix(names[0], "."))}
 	}
 }
 

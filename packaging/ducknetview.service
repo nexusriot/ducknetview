@@ -2,6 +2,12 @@
 Description=ducknetview network monitor (headless)
 Documentation=man:ducknetview(1)
 After=network.target
+# A config that fails --check-config (below) keeps the daemon from starting, and
+# Restart=on-failure would then try again every RestartSec for ever, filling
+# the journal with the same complaint. Give up after five attempts in two
+# minutes; `systemctl reset-failed ducknetview` after fixing the file.
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 # No elevated privileges: the socket counters come from sock_diag, which the

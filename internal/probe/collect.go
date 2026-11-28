@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -84,7 +85,7 @@ func Collect(procLimit int) (ConnInfo, error) {
 		n := ""
 		if p, e := process.NewProcess(pid); e == nil {
 			if nm, e2 := p.Name(); e2 == nil {
-				n = nm
+				n = SafeText(nm)
 			}
 		}
 		nameCache[pid] = n
@@ -102,7 +103,12 @@ func Collect(procLimit int) (ConnInfo, error) {
 		u := ""
 		if p, e := process.NewProcess(pid); e == nil {
 			if un, e2 := p.Username(); e2 == nil {
-				u = un
+				u = SafeText(un)
+			}
+			if u == "" {
+				if ids, e2 := p.Uids(); e2 == nil {
+					u = uidLabel(ids)
+				}
 			}
 		}
 		userCache[pid] = u
@@ -120,6 +126,7 @@ func Collect(procLimit int) (ConnInfo, error) {
 		}
 		var c cgroupIDs
 		c.container, c.unit = CgroupInfo(pid)
+		c.container, c.unit = SafeText(c.container), SafeText(c.unit)
 		cgroupCache[pid] = c
 		return c
 	}
@@ -412,4 +419,16 @@ func pluralize(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// uidLabel is what to show for an owner whose name cannot be resolved: the
+// number, as ps(1) does. The pure-Go user lookup reads /etc/passwd only, so an
+// account that exists only in NSS — a systemd DynamicUser, LDAP — has no name
+// here, and a blank USER cell reads as "unknown process" rather than "unknown
+// name".
+func uidLabel(ids []uint32) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	return strconv.FormatUint(uint64(ids[0]), 10)
 }

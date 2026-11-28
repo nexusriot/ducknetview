@@ -1,4 +1,4 @@
-#!/bin/env bash
+#!/usr/bin/env bash
 
 version="$(sed -n 's/.*Version = "\(.*\)".*/\1/p' internal/version/version.go)"
 arch="${1:-amd64}"
@@ -26,11 +26,13 @@ mkdir -p $bin_dir
 # Build the package, not main.go: the command is several files, and naming one
 # of them silently produces no binary at all.
 set -e
-if [ "$arch" = "$(go env GOARCH)" ]; then
-  go build -ldflags "-linkmode external -extldflags -static" -o ducknetview ./cmd/ducknetview
-else
-  CGO_ENABLED=0 GOARCH=$goarch go build -ldflags "-s -w" -o ducknetview ./cmd/ducknetview
-fi
+# Never cgo, and never a static glibc. A binary statically linked against the
+# build host's glibc and calling getpwuid_r loads the *target's* NSS modules
+# (libnss_systemd, on any systemd host) into a libc that does not match them,
+# and dies with SIGFPE in every mode that reads the host — found on Ubuntu
+# 26.04 with a package built on 24.04. Pure Go reads /etc/passwd itself, has no
+# dependency on the target's libc, and is the same binary on every architecture.
+CGO_ENABLED=0 GOOS=linux GOARCH=$goarch go build -ldflags "-s -w" -o ducknetview ./cmd/ducknetview
 set +e
 
 mv ducknetview $bin_dir

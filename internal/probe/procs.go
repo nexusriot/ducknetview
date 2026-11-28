@@ -146,7 +146,7 @@ func EnrichProc(pn *ProcNet) {
 	// /proc/<pid>/cmdline per displayed process per poll, and the list is
 	// bounded by procLimit.
 	if cl, e := p.Cmdline(); e == nil {
-		pn.Cmdline = cl
+		pn.Cmdline = SafeText(cl)
 	}
 	// The parent is what makes a tree possible. It is one more read of
 	// /proc/<pid>/stat per process per poll, which is the same file Times()
@@ -165,11 +165,17 @@ func ProcessDetail(pid int32) (ProcDetail, error) {
 	}
 	d := ProcDetail{}
 	d.Container, d.Unit = CgroupInfo(pid)
+	d.Container, d.Unit = SafeText(d.Container), SafeText(d.Unit)
 	if u, e := p.Username(); e == nil {
-		d.User = u
+		d.User = SafeText(u)
+	}
+	if d.User == "" {
+		if ids, e := p.Uids(); e == nil {
+			d.User = uidLabel(ids)
+		}
 	}
 	if cl, e := p.Cmdline(); e == nil {
-		d.Cmdline = cl
+		d.Cmdline = SafeText(cl)
 	}
 	if pp, e := p.Ppid(); e == nil {
 		d.Ppid = pp

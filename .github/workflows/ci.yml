@@ -103,6 +103,19 @@ jobs:
         run: |
           ./build-deb.sh amd64
           ./build-deb.sh arm64
+      # A package that builds is not a package that runs: the amd64 one once
+      # shipped a binary that crashed in every mode that read the host. Unpack
+      # it and run what was actually packaged.
+      - name: Run the packaged binary
+        run: |
+          dpkg-deb -x build/ducknetview_*_amd64.deb /tmp/pkg
+          bin=/tmp/pkg/usr/bin/ducknetview
+          file "$bin" | tee /dev/stderr | grep -q "statically linked"
+          "$bin" --version
+          "$bin" --once > /dev/null
+          "$bin" --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["interfaces"], "no interfaces"'
+          test -s /tmp/pkg/lib/systemd/system/ducknetview.service
+          test -s /tmp/pkg/usr/share/man/man1/ducknetview.1.gz
       - uses: actions/upload-artifact@v4
         with:
           name: debian-packages

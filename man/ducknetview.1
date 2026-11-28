@@ -55,7 +55,11 @@ event. At most 32 namespaces are scanned per poll.
 Print a one-shot text snapshot and exit.
 .TP
 .B \-\-json
-Print a fuller snapshot as JSON and exit.
+Print a fuller snapshot as JSON and exit. A process name, command line or other
+string that someone else chose is escaped (\\x1b, \\n) wherever it is shown, so
+it cannot drive the terminal; a snapshot read with
+.B \-\-from
+is cleaned the same way.
 .TP
 .BI \-\-from " file"
 Browse a
@@ -186,7 +190,9 @@ Write the current listeners to a portable baseline file and exit.
 .TP
 .BI \-\-log\-events " file"
 Append events to a file as JSON lines. The file is rotated at 8 MiB, keeping one
-previous generation.
+previous generation. If something else renames or removes it, such as
+.BR logrotate (8),
+it is opened again within a second.
 .TP
 .BI \-\-on\-alert " command"
 Run
@@ -199,7 +205,8 @@ arguments, and
 .BR DNV_EVENT_DETAIL
 and
 .B DNV_EVENT_AT
-in its environment. It is executed directly, never through a shell.
+in its environment. It is executed directly, never through a shell, and
+is killed along with anything it started if it runs for more than ten seconds.
 .TP
 .BI \-\-tab " name"
 Open on a particular tab: overview, interfaces, ports, processes, connections,
@@ -377,8 +384,9 @@ still overrides all of them.
 .B keys
 Key bindings, as action name to key — for example
 .BR "\(dqclosed\(dq: \(dqZ\(dq" .
-An unknown action, a reserved key (ctrl\-c, tab, the arrows, the digits) or a
-key already taken by another action is ignored rather than obeyed, so a bad
+An unknown action, a name no keyboard can produce, a reserved key (ctrl\-c, tab,
+the arrows, the digits) or a key already taken by another action is ignored
+rather than obeyed, so a bad
 config cannot leave the tool unusable. The help overlay renders what is
 actually bound.
 .TP

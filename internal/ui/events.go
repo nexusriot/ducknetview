@@ -110,6 +110,7 @@ func (m *Model) recordEvent(e event) {
 	if err != nil {
 		return
 	}
+	m.reopenEventLogIfMoved()
 	n, err := m.eventLog.Write(append(b, '\n'))
 	if err != nil {
 		m.eventLogFailed("Event log write failed", err)
@@ -117,6 +118,45 @@ func (m *Model) recordEvent(e event) {
 	}
 	m.eventLogBytes += int64(n)
 	m.rotateEventLog()
+}
+
+// eventLogRecheck is how often the log's path is compared with the file that
+// is held open. Often enough that a rotation loses seconds, rarely enough that
+// a burst of events costs one stat call rather than one per event.
+const eventLogRecheck = time.Second
+
+// reopenEventLogIfMoved follows the log when something else moves it. A daemon holds
+// the file open, so a logrotate that renames or removes it leaves the daemon
+// appending to a file nobody can see any more, and every event after it is
+// lost without a sign of trouble. If the path no longer names the open file,
+// the path is opened again.
+func (m *Model) reopenEventLogIfMoved() {
+	if m.eventLog == nil || m.eventLogPath == "" {
+		return
+	}
+	now := time.Now()
+	if now.Sub(m.eventLogSeen) < eventLogRecheck {
+		return
+	}
+	m.eventLogSeen = now
+	held, err := m.eventLog.Stat()
+	if err != nil {
+		return
+	}
+	if cur, err := os.Stat(m.eventLogPath); err == nil && os.SameFile(cur, held) {
+		return
+	}
+	f, err := os.OpenFile(m.eventLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		m.eventLogFailed("Event log reopen failed", err)
+		return
+	}
+	_ = m.eventLog.Close()
+	m.eventLog = f
+	m.eventLogBytes = 0
+	if info, err := f.Stat(); err == nil {
+		m.eventLogBytes = info.Size()
+	}
 }
 
 // eventLogMaxBytes is when the log is rolled over. A chatty host left running

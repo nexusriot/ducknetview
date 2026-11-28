@@ -200,6 +200,17 @@ func (m Model) WithView(name string) (Model, bool) {
 	return m, true
 }
 
+// HasView reports whether a saved view of that name exists, matched the way
+// --view matches it. It lets the command line reject an unknown name before
+// any mode runs, rather than only once the TUI is about to start.
+func HasView(name string) bool {
+	c, state := loadConfig()
+	if state != configLoaded {
+		return false
+	}
+	return indexOfView(loadViews(c.Views), name) >= 0
+}
+
 // indexOfView finds a view by name, case-insensitively: it is typed on a
 // command line as often as it is picked from the overlay.
 func indexOfView(views []savedView, name string) int {

@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -55,8 +54,22 @@ func listen(t *testing.T, addr string) net.Listener {
 
 func portOf(l net.Listener) int { return l.Addr().(*net.TCPAddr).Port }
 
-func netDial(port int) (net.Conn, error) {
-	return net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+// hostAddr is an IPv4 address of this host that is not loopback, so traffic to
+// it crosses the same accounting a real peer's would. Loopback is deliberately
+// not counted in totals or --top, which makes it useless for driving them.
+func hostAddr(t *testing.T) string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok && !ipn.IP.IsLoopback() && ipn.IP.To4() != nil {
+			return ipn.IP.String()
+		}
+	}
+	t.Skip("no non-loopback IPv4 address on this host")
+	return ""
 }
 
 func writeFile(t *testing.T, path, body string) {

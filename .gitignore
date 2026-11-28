@@ -1,5 +1,33 @@
-.idea/
-build/
-cmd/ducknetview/ducknetview
+# Build output. `make build` and build-deb.sh leave the binary at the top level,
+# `go build ./cmd/ducknetview` leaves it beside the sources, and everything else
+# (packages, tarballs, cross-builds) goes under build/. Anchored, so a source
+# directory that happens to be called build/ somewhere deeper is not swallowed.
 /ducknetview
+/cmd/ducknetview/ducknetview
+/build/
+*.exe
+
+# Test and profiling output: `make cover`, `go test -c`, -cpuprofile/-memprofile.
 coverage.out
+*.test
+*.prof
+
+# What the tool itself writes into the working directory. The CSV export (`e`)
+# is named ducknetview_<tab>_<timestamp>.csv and lists this host's listeners,
+# remote peers and process names; the snapshots and baselines are the README's
+# own examples. None of it belongs in a commit.
+ducknetview_*.csv
+/before.json
+/after.json
+/golden.json
+/snap.json
+
+# Editors, the OS and local tooling.
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+.claude/settings.local.json
+go.work
+go.work.sum

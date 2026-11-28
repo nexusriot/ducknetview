@@ -117,3 +117,19 @@ func TestInvalidLatencyTargetsAreReported(t *testing.T) {
 		t.Errorf("the panel should say which configured targets cannot be probed:\n%s", panel)
 	}
 }
+
+// A port that is out of range or names nothing passes a shape check and then
+// fails every probe, which the panel shows as packet loss rather than as the
+// typo it is.
+func TestDialableRejectsImpossiblePorts(t *testing.T) {
+	for _, ok := range []string{"1.1.1.1:443", "example.com:1", "[::1]:65535", "1.1.1.1:https", " 8.8.8.8:53 "} {
+		if !dialable(ok) {
+			t.Errorf("%q should be dialable", ok)
+		}
+	}
+	for _, bad := range []string{"1.1.1.1:99999", "1.1.1.1:0", "1.1.1.1:65536", "1.1.1.1:-1", "1.1.1.1:notaservice", "1.1.1.1", ":443", "1.1.1.1:", ""} {
+		if dialable(bad) {
+			t.Errorf("%q should not be dialable", bad)
+		}
+	}
+}

@@ -2,7 +2,9 @@ package ui
 
 import (
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Close to forty bindings and no way to change any of them. A keymap is a
@@ -66,6 +68,44 @@ var reservedKeys = map[string]bool{
 	"1": true, "2": true, "3": true, "4": true, "5": true, "6": true, "7": true,
 }
 
+// namedKeys are the key names, beyond a single character, that a terminal can
+// deliver and Bubble Tea reports as such.
+var namedKeys = func() map[string]bool {
+	m := map[string]bool{
+		"enter": true, "esc": true, "space": true, "tab": true, "backspace": true,
+		"delete": true, "insert": true, "up": true, "down": true, "left": true,
+		"right": true, "home": true, "end": true, "pgup": true, "pgdown": true,
+	}
+	for i := 1; i <= 20; i++ {
+		m["f"+strconv.Itoa(i)] = true
+	}
+	return m
+}()
+
+// validKeyName reports whether key is something a keyboard can produce: one
+// character, or a named key, with any of the ctrl+/alt+/shift+ prefixes. A
+// binding to anything else ("zz", "control-x") can never fire, and because a
+// rebound action gives up its default key, accepting one would silently
+// disable the action instead of leaving it where it was.
+func validKeyName(key string) bool {
+	rest := key
+	for {
+		switch {
+		case strings.HasPrefix(rest, "ctrl+"):
+			rest = rest[len("ctrl+"):]
+		case strings.HasPrefix(rest, "alt+"):
+			rest = rest[len("alt+"):]
+		case strings.HasPrefix(rest, "shift+"):
+			rest = rest[len("shift+"):]
+		default:
+			if rest == "" {
+				return false
+			}
+			return utf8.RuneCountInString(rest) == 1 || namedKeys[rest]
+		}
+	}
+}
+
 // keymap translates a pressed key into the key the handler expects.
 type keymap struct {
 	// toDefault maps a bound key onto the default key for its action, which is
@@ -97,7 +137,7 @@ func newKeymap(overrides map[string]string) keymap {
 	sort.Strings(actions)
 	for _, action := range actions {
 		key := strings.TrimSpace(overrides[action])
-		if key == "" || reservedKeys[key] {
+		if key == "" || reservedKeys[key] || !validKeyName(key) {
 			continue
 		}
 		if _, known := defaultKeys[action]; !known {

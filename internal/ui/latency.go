@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,11 +62,21 @@ func (m Model) unusableTargets() []string {
 	return bad
 }
 
-// dialable reports whether a configured target has the host:port shape
-// net.Dial needs.
+// dialable reports whether a configured target is something net.Dial can
+// connect to: a host and a real port. A port that is out of range (99999, 0) or
+// names no service passes a shape check and then fails on every probe, which
+// the panel renders as packet loss rather than as a typo.
 func dialable(addr string) bool {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
-	return err == nil && host != "" && port != ""
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	if n, err := strconv.Atoi(port); err == nil {
+		return n >= 1 && n <= 65535
+	}
+	// Not a number: a service name such as "https" is fine if the system knows it.
+	_, err = net.LookupPort("tcp", port)
+	return err == nil
 }
 
 // measureLatencyCmd probes every target concurrently, off the UI loop.

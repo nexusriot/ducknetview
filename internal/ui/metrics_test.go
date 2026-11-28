@@ -79,6 +79,28 @@ func TestFormatTopTalkers(t *testing.T) {
 	}
 }
 
+// Loopback traffic is reported by the kernel on both ends of the socket and
+// never leaves the host, so --top must not rank it: it would book every byte
+// twice and put 127.0.0.1 above every real peer.
+func TestFormatTopTalkersIgnoresLoopback(t *testing.T) {
+	mk := func(rx uint64) probe.ConnInfo {
+		return probe.ConnInfo{Conns: []probe.Conn{
+			{Proto: "tcp", Local: "127.0.0.1:5432", Remote: "127.0.0.1:40000", PID: 1, Process: "postgres", RxBytes: rx},
+			{Proto: "tcp", Local: "::1:9050", Remote: "::1:41000", PID: 2, Process: "tor", RxBytes: rx},
+			{Proto: "tcp", Local: "10.0.0.1:1", Remote: "1.1.1.1:443", PID: 3, Process: "curl", RxBytes: rx / 100},
+		}}
+	}
+	out := FormatTopTalkers(mk(0), mk(50_000_000), 2, 5)
+	for _, bad := range []string{"postgres", "tor ", "127.0.0.1", "::1"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("loopback traffic (%q) was ranked:\n%s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "curl") || !strings.Contains(out, "1.1.1.1") {
+		t.Errorf("real traffic went missing:\n%s", out)
+	}
+}
+
 func TestFormatSessionMetrics(t *testing.T) {
 	m := statsModel()
 	m.recordEvent(event{At: time.Now(), Level: levelAlert, Kind: "listener_up", Subject: "tcp 0.0.0.0:8080"})

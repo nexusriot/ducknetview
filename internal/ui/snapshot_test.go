@@ -328,3 +328,60 @@ func TestSnapshotWithHostStateRendersRoutes(t *testing.T) {
 		t.Errorf("gateway line = %q, want the snapshot's gateway", m.gatewayLine())
 	}
 }
+
+// A snapshot comes from another host (--from ssh://) or from a file anyone can
+// edit, and everything in it is drawn on this terminal. Escape sequences in a
+// name must reach the screen as text, not as instructions to the terminal.
+func TestSnapshotFromAnUntrustedHostCannotDriveTheTerminal(t *testing.T) {
+	const title = "\x1b]0;PWNED\x07"
+	const clear = "\x1b[2J"
+	hostile := Snapshot{
+		Hostname: "host" + title,
+		Interfaces: []probe.IfaceInfo{
+			{Name: "eth0", IsUp: true, Kind: probe.IfacePhysical, Addrs: []string{"10.0.0.5/24"}},
+		},
+		Ports: []probe.ListenPort{
+			{Proto: "tcp", Local: "0.0.0.0:80", PID: 7, Process: "web" + title, User: "u" + clear, Unit: "x\nFAKE.service"},
+		},
+		Processes: []probe.ProcNet{
+			{PID: 7, Name: "web" + title, User: "u" + clear, Container: "c" + clear, Unit: "x\nFAKE.service", ConnCount: 1},
+		},
+		Connections: []probe.Conn{
+			{Proto: "tcp", Local: "10.0.0.5:80", Remote: "8.8.8.8:5000", State: "ESTABLISHED", PID: 7, Process: "web" + title, NetNS: "ns" + clear},
+		},
+		Wifi: map[string]probe.WifiLink{"wlan0" + title: {Iface: "wlan0" + clear}},
+	}
+	raw, err := json.Marshal(hostile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := decodeSnapshot(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(got.Hostname+got.Ports[0].Process+got.Processes[0].User+got.Connections[0].NetNS, "\x1b\x07\n") {
+		t.Fatalf("control characters survived decoding: %+v", got)
+	}
+	for k, v := range got.Wifi {
+		if strings.ContainsAny(k+v.Iface, "\x1b\x07") {
+			t.Errorf("a map key or value kept its control characters: %q %q", k, v.Iface)
+		}
+	}
+	if !strings.Contains(got.Ports[0].Process, "PWNED") {
+		t.Error("the name should stay visible, just inert")
+	}
+
+	// And what is actually written to the terminal, on every tab.
+	m := routesModel().WithSnapshot(got)
+	m.w, m.h = 200, 60
+	for tab := tabOverview; tab <= tabRoutes; tab++ {
+		m.activeTab = tab
+		out := m.View()
+		for _, bad := range []string{"\x1b]0;PWNED", "\x07", "\x1b[2Ju", "\x1b[2Jc"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("tab %d sent %q to the terminal", tab, bad)
+			}
+		}
+	}
+}

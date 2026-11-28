@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -254,14 +256,17 @@ func tryGet(url string) (string, int) {
 }
 
 // keepBusy pushes data over a connection until the returned function is
-// called, so a throughput threshold has something to trip on.
+// called, so a throughput threshold has something to trip on. It goes through
+// the host's own address, not loopback: loopback traffic is deliberately kept
+// out of the usage history, and this traffic is what that history records.
 func keepBusy(t *testing.T, port int) func() {
 	t.Helper()
+	addr := net.JoinHostPort(hostAddr(t), strconv.Itoa(port))
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		c, err := netDial(port)
+		c, err := net.Dial("tcp", addr)
 		if err != nil {
 			return
 		}

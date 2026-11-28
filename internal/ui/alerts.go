@@ -21,9 +21,6 @@ const (
 	// threshold breach usually spans many polls, and one event per poll would
 	// bury everything else.
 	alertRefire = 60 * time.Second
-	// alertHookTimeout bounds an external hook, so a hanging script cannot
-	// accumulate processes for the life of the session.
-	alertHookTimeout = 10 * time.Second
 	// alertClearAfter is how long a subject must stay under its threshold
 	// before the recovery is announced. A rate sitting on the threshold would
 	// otherwise alternate "over" and "back to normal" every poll.
@@ -175,6 +172,11 @@ func (m *Model) pruneAlertHistory(now time.Time) {
 	}
 }
 
+// alertHookTimeout bounds an external hook, so a hanging script cannot
+// accumulate processes for the life of the session. A variable so a test does
+// not have to wait ten seconds for it.
+var alertHookTimeout = 10 * time.Second
+
 // alertHookCmd runs the configured hook for one alert. The event is passed as
 // arguments and environment variables, never through a shell, so a process name
 // or remote address can't be interpreted as a command.
@@ -184,6 +186,7 @@ func alertHookCmd(hook string, e event) tea.Cmd {
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, hook, e.Kind, e.Subject, e.Detail)
+		isolateHook(cmd)
 		cmd.Env = append(os.Environ(),
 			"DNV_EVENT_KIND="+e.Kind,
 			"DNV_EVENT_LEVEL="+e.Level.String(),

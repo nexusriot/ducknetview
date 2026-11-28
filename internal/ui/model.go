@@ -252,7 +252,8 @@ type Model struct {
 	eventLog      *os.File
 	eventLogPath  string
 	eventLogBytes int64
-	eventLogMax   int64 // rotation threshold; eventLogMaxBytes when zero
+	eventLogMax   int64     // rotation threshold; eventLogMaxBytes when zero
+	eventLogSeen  time.Time // when the path was last checked against the open file
 	eventLogErr   error
 	eventEcho     io.Writer      // headless sessions mirror events here (see daemon.go)
 	headless      bool           // run by DaemonProgram: no keyboard, nothing drawn
@@ -3344,6 +3345,14 @@ func TabNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// IsTab reports whether name is a tab WithTab accepts. It exists so a command
+// line can be rejected before any mode runs: --tab is only meaningful to the
+// TUI, but a misspelt one is a mistake in every mode, not just that one.
+func IsTab(name string) bool {
+	_, ok := tabNames[strings.ToLower(strings.TrimSpace(name))]
+	return ok
 }
 
 // WithTab selects the initial tab by name. ok is false for an unknown name,

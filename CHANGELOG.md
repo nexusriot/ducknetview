@@ -4,6 +4,105 @@ All notable changes to ducknetview. Versions are the value of
 `internal/version/version.go`, which the Makefile, `build-deb.sh` and
 `DEBIAN/control` all read.
 
+## Unreleased
+
+Found by running the whole tool against a real VPS rather than a fixture.
+
+### Fixed
+
+- **Loopback traffic is no longer counted as data used.** The session totals,
+  the daily usage history (`--usage`) and `--top` booked every byte of a
+  transfer to `127.0.0.1` / `::1`, and — because the kernel reports a loopback
+  socket on both ends — booked it twice, once received and once sent. A host
+  running tor, i2pd, a database or a local proxy showed its own chatter as the
+  biggest talker, and a 40 MiB local copy recorded as 41 MiB received plus
+  36 MiB sent. Traffic to a loopback address is now left out of those three;
+  per-process rates and the alert rules still see it, since a process
+  saturating a local socket is worth knowing about.
+- **A misspelt `--tab` is a usage error in every mode.** Only the TUI looked at
+  it, so `ducknetview --once --tab prots` quietly ignored the typo and exited
+  `0`, contradicting the documented exit code `2`. It is now rejected before
+  any mode runs.
+
+- **Process names and command lines can no longer drive the terminal.** A
+  process's name and command line are chosen by whoever runs it, and were
+  drawn as they came: a process called `x<ESC>]0;…<BEL>` retitled the window of
+  anyone watching, `<ESC>[2J` in an argument cleared their screen, and the same
+  bytes went into `--once`, the CSV export and the Prometheus labels. The
+  daemon's log already escaped them; nothing else did. Names, users, units,
+  container ids, command lines and reverse-DNS names are now escaped (`\x1b`,
+  `\n`) where they are read, and everything in a snapshot loaded with `--from`
+  or fetched over `ssh://` is escaped on the way in, so a hostile remote host
+  or an edited file cannot do it either. The text stays visible, so a strange
+  name is noticed rather than hidden. C0 and C1 controls, invalid UTF-8 and
+  the bidirectional overrides that make `exe.txt` read as `txt.exe` are covered.
+  `--json` therefore carries the escaped spelling of such a name.
+- **`--log-events` follows the file when something else rotates it.** The
+  daemon holds its log open, so a `logrotate` that renamed or removed it left
+  the daemon appending to a file nobody could see, and every later event was
+  lost silently. The path is now compared with the open file (once a second at
+  most) and reopened when they differ.
+- **An unknown `--view` is a usage error in every mode**, as the README and the
+  man page both said it was. Only the TUI checked it, so `--once --view nope`
+  exited `0`; `--tab` had the same hole and was fixed first.
+- **The packaged unit no longer retries a bad config for ever.** It runs
+  `--check-config` before starting and refuses a config that fails it — but
+  with `Restart=on-failure` systemd then tried again every five seconds without
+  end. It now gives up after five attempts in two minutes
+  (`systemctl reset-failed ducknetview` after fixing the file).
+- **Documentation corrected against the code and a real host.** The README said
+  there were seven alert rules (there are ten), that a key name no key produces
+  "is not detected" (it is now), and nothing about cross-compiling, the hook's
+  process-group kill, the event log following a rotation, or names being
+  escaped; the man page is brought up to date alongside. Tests now fail when
+  the README's numbers, key tables, config table, column list, JSON examples or
+  description of the systemd unit drift from the code.
+- **The amd64 `.deb` crashed on any systemd host with a different glibc than
+  the build machine.** It was linked statically against the build host's glibc
+  with cgo on, so its user lookup (`getpwuid_r`) loaded the target's NSS
+  modules — `libnss_systemd`, on every systemd host — into a libc that did not
+  match them, and the binary died with `SIGFPE` in every mode that reads the
+  host (`--once`, `--json`, `--top`, `--metrics`, the TUI, the daemon); only
+  `--check-config` and `--version` survived. Found by running the package built
+  on Ubuntu 24.04 on 26.04. Every package is now built with `CGO_ENABLED=0`,
+  as the arm64 one already was, which depends on nothing the target provides
+  and halves the size (8.0 MB to 4.0 MB). CI now unpacks the package and runs
+  the binary it contains. The build scripts' shebang is `#!/usr/bin/env bash`
+  (`/bin/env` is not a path every system has).
+- **An owner with no name is shown as its uid, not left blank.** The pure-Go
+  user lookup reads `/etc/passwd` only, so a systemd `DynamicUser` or an LDAP
+  account has no name there, and an empty USER cell reads as an unknown
+  process. It now shows the number, as `ps` does.
+- **`.gitignore` and `.dockerignore` are complete.** The CSV export (`e`)
+  writes `ducknetview_<tab>_<timestamp>.csv` into the working directory — a
+  list of the host's listeners, peers and process names — and nothing ignored
+  it; neither did anything ignore `go test -c` output, profiles, the README's
+  example snapshots, Windows builds or editor and OS files. `build/` was
+  unanchored and would have hidden a source directory called `build` anywhere
+  in the tree. The e2e image copies the whole tree (`COPY . .`) with no
+  `.dockerignore`, so every run sent `.git` and every local package and
+  cross-build to the daemon (66 MB here) and baked them into the image. Tests
+  now check both files against what the tooling really writes and against what
+  must never be hidden.
+- **`--on-alert` hooks that time out no longer leave their children running.**
+  The ten-second limit killed the hook's own process only, so a script that
+  started `sleep`, `curl` or a notifier left it orphaned — the accumulation the
+  limit exists to prevent. The hook now runs in its own process group and the
+  whole group is killed (Unix; elsewhere it is unchanged).
+- **`--check-config` and the settings overlay now reject impossible latency
+  ports** (`1.2.3.4:99999`, `:0`), which looked valid and then showed as
+  packet loss.
+- **A key binding no keyboard can send is reported, and ignored.** `"copy":
+  "zz"` passed the check, and because a rebound action gives up its default
+  key it silently disabled the action. It is now flagged by `--check-config`
+  and the default key is kept.
+
+### Added
+
+- `make build-riscv64` and `make dist-riscv64` cross-build a static
+  `linux/riscv64` binary (and a tarball with the man page and completions),
+  e.g. for the LicheeRV Nano.
+
 ## 0.6.0 — 2026-10-21
 
 A review pass, then the features it suggested.

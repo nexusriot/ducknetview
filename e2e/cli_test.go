@@ -5,8 +5,10 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -226,28 +228,10 @@ func TestMetricsExposition(t *testing.T) {
 func TestTopReportsTheBusyProcess(t *testing.T) {
 	f := newFixture(t)
 
-	// Keep the connection busy while --top takes its two samples.
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		c, err := netDial(f.exposedPort)
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		payload := make([]byte, 64<<10)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			if _, err := c.Write(payload); err != nil {
-				return
-			}
-			_, _ = c.Read(payload)
-		}
-	}()
+	// Through the host's own address rather than 127.0.0.1: loopback traffic is
+	// deliberately not ranked (see TestTopIgnoresLoopbackTraffic).
+	stop := pump(f.exposedPort, hostAddr(t))
+	defer stop()
 
 	r := run(t, configDir(t), "--top", "5")
 	if r.code != 0 {
@@ -259,6 +243,52 @@ func TestTopReportsTheBusyProcess(t *testing.T) {
 	if strings.Contains(r.stdout, "(nothing moved during the sample)") {
 		t.Errorf("a connection moving 64 kB a cycle registered as idle:\n%s", r.stdout)
 	}
+}
+
+// The kernel reports loopback traffic on both ends of the socket and none of
+// it touches a NIC, so ranking it would double every byte and make 127.0.0.1
+// the top host on any machine running a local proxy or database.
+func TestTopIgnoresLoopbackTraffic(t *testing.T) {
+	f := newFixture(t)
+
+	stop := pump(f.exposedPort, "127.0.0.1")
+	defer stop()
+
+	r := run(t, configDir(t), "--top", "5")
+	if r.code != 0 {
+		t.Fatalf("--top exited %d: %s", r.code, r.stderr)
+	}
+	if strings.Contains(r.stdout, "127.0.0.1") {
+		t.Errorf("loopback traffic was ranked as a host:\n%s", r.stdout)
+	}
+	if !strings.Contains(r.stdout, "(nothing moved during the sample)") {
+		t.Errorf("a loopback-only transfer should leave --top idle:\n%s", r.stdout)
+	}
+}
+
+// pump keeps one connection to the fixture busy until stop is called.
+func pump(port int, host string) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		c, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		payload := make([]byte, 64<<10)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if _, err := c.Write(payload); err != nil {
+				return
+			}
+			_, _ = c.Read(payload)
+		}
+	}()
+	return func() { close(done) }
 }
 
 // The baseline is the scriptable half of the Ports tab, and its exit codes are
@@ -343,6 +373,53 @@ func TestFromRejectsRubbish(t *testing.T) {
 	}
 	if !strings.Contains(r.out(), "snapshot") {
 		t.Errorf("the error does not explain itself: %q", r.out())
+	}
+}
+
+// --tab is only meaningful to the TUI, but a misspelt one is a mistake in
+// every mode: a script that says `--once --tab prots` should be told, not
+// quietly get the output it would have got without it.
+func TestUnknownTabIsRejectedInEveryMode(t *testing.T) {
+	cfg := configDir(t)
+	for _, mode := range [][]string{{"--once"}, {"--json"}, {"--metrics"}, {"--check-baseline"}, {"--usage", "7"}} {
+		args := append([]string{"--tab", "prots"}, mode...)
+		r := run(t, cfg, args...)
+		if r.code != 2 {
+			t.Errorf("%v exited %d, want 2:\n%s", args, r.code, r.out())
+		}
+		if !strings.Contains(r.stderr, `unknown tab "prots"`) {
+			t.Errorf("%v: the error does not name the tab: %q", args, r.stderr)
+		}
+	}
+	// A real tab is still fine in a non-interactive mode.
+	if r := run(t, cfg, "--tab", "ports", "--once"); r.code != 0 {
+		t.Errorf("--tab ports --once exited %d: %s", r.code, r.out())
+	}
+}
+
+// The same goes for --view, which the README and the man page both promise is
+// a usage error in every mode, not only the one that would have used it.
+func TestUnknownViewIsRejectedInEveryMode(t *testing.T) {
+	cfg := configDir(t)
+	for _, mode := range [][]string{{"--once"}, {"--json"}, {"--metrics"}, {"--check-baseline"}} {
+		args := append([]string{"--view", "nope"}, mode...)
+		r := run(t, cfg, args...)
+		if r.code != 2 {
+			t.Errorf("%v exited %d, want 2:\n%s", args, r.code, r.out())
+		}
+		if !strings.Contains(r.stderr, "no views are saved") {
+			t.Errorf("%v: with nothing saved the error should say so: %q", args, r.stderr)
+		}
+	}
+
+	// With views saved, the error lists them, and a known name (any case) is fine.
+	writeConfig(t, cfg, `{"views":[{"name":"vpn","tab":4}]}`)
+	r := run(t, cfg, "--view", "nope", "--once")
+	if r.code != 2 || !strings.Contains(r.stderr, "saved: vpn") {
+		t.Errorf("an unknown view should list the saved ones, exit 2: code %d, %q", r.code, r.stderr)
+	}
+	if r := run(t, cfg, "--view", "VPN", "--once"); r.code != 0 {
+		t.Errorf("a saved view, in another case, was rejected: %d %q", r.code, r.stderr)
 	}
 }
 

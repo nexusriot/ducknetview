@@ -174,7 +174,7 @@ func FormatTopTalkers(prev, cur probe.ConnInfo, seconds float64, n int) string {
 		}
 		rx := float64(deltaBytes(c.RxBytes, p.rx)) / seconds
 		tx := float64(deltaBytes(c.TxBytes, p.tx)) / seconds
-		if rx == 0 && tx == 0 {
+		if rx == 0 && tx == 0 || sameHostTraffic(c) {
 			continue
 		}
 

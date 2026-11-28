@@ -424,3 +424,70 @@ func TestProcUnitLabel(t *testing.T) {
 		}
 	}
 }
+
+// A daemon holds its log open, so logrotate renaming or removing the file
+// leaves it appending to something nobody can see. The writer has to notice
+// that the path no longer names the file it holds and reopen it.
+func TestEventLogFollowsAnExternalRotation(t *testing.T) {
+	for _, how := range []string{"renamed", "removed"} {
+		t.Run(how, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "events.jsonl")
+			m, err := eventsModel().OpenEventLog(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.eventLog.Close() })
+
+			m.recordEvent(event{At: time.Now(), Level: levelInfo, Kind: "before", Subject: "a"})
+			if how == "renamed" {
+				if err := os.Rename(path, path+".1"); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+
+			// The check is throttled; make it due.
+			m.eventLogSeen = time.Now().Add(-time.Minute)
+			m.recordEvent(event{At: time.Now(), Level: levelInfo, Kind: "after", Subject: "b"})
+
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("the log was not recreated at its path: %v", err)
+			}
+			if !strings.Contains(string(raw), `"kind":"after"`) || strings.Contains(string(raw), `"kind":"before"`) {
+				t.Errorf("the new log should hold exactly what was written after the rotation:\n%s", raw)
+			}
+			if how == "renamed" {
+				old, _ := os.ReadFile(path + ".1")
+				if !strings.Contains(string(old), `"kind":"before"`) {
+					t.Errorf("the rotated file lost its events:\n%s", old)
+				}
+			}
+			if m.eventLogErr != nil {
+				t.Errorf("following a rotation reported an error: %v", m.eventLogErr)
+			}
+		})
+	}
+}
+
+// The path check must not cost a stat per event during a burst.
+func TestEventLogRecheckIsThrottled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	m, err := eventsModel().OpenEventLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.eventLog.Close() })
+
+	m.recordEvent(event{At: time.Now(), Level: levelInfo, Kind: "one", Subject: "a"})
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// Within the recheck window the removal is not looked for yet.
+	m.recordEvent(event{At: time.Now(), Level: levelInfo, Kind: "two", Subject: "b"})
+	if _, err := os.Stat(path); err == nil {
+		t.Error("the path was re-checked on every event; it should be throttled")
+	}
+}

@@ -50,10 +50,21 @@ func deltaBytes(cur, prev uint64) uint64 {
 	return cur - prev
 }
 
+// sameHostTraffic reports whether a connection's far end is this machine's own
+// loopback. Such a transfer never touches a NIC, so it is not data the host
+// used — and the kernel reports it on both ends, so counting it would book
+// every byte twice (once received, once sent) and make 127.0.0.1 the top
+// talker on any host running a local proxy, database or tor/i2p daemon.
+func sameHostTraffic(c probe.Conn) bool {
+	return probe.IPScope(stripPort(c.Remote)) == "local"
+}
+
 // addTotals books one connection's byte delta against its process, its remote
-// host and the session grand total.
+// host and the session grand total. Loopback traffic is not counted: these
+// totals feed the daily usage history and the top talkers, which answer
+// "where did the data go", and a loopback byte went nowhere.
 func (m *Model) addTotals(c probe.Conn, rx, tx uint64, now time.Time) {
-	if rx == 0 && tx == 0 {
+	if rx == 0 && tx == 0 || sameHostTraffic(c) {
 		return
 	}
 

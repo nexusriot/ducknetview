@@ -30,7 +30,7 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
     - **Security summary** — at-a-glance counts of exposed listeners, public connections, watchlist hits and listeners outside the saved baseline
     - **Gateway and DNS** — the default route in use and the nameservers configured, on one line. An IPv6-only host has an IPv6 default route and is reported as such, rather than being told it cannot reach anything off-link
     - **Path latency** — TCP-handshake round trip to the default gateway (and any extra targets in the config), with a short history each. A dual-stack host gets both first hops, as `gateway` and `gateway6`: they are frequently not the same box. A link-local IPv6 next hop is probed with its zone (`fe80::1%eth0`), without which it is not dialable at all
-    - **Top talkers (session)** — the processes and remote hosts that have moved the most data since launch, with the session grand total
+    - **Top talkers (session)** — the processes and remote hosts that have moved the most data since launch, with the session grand total. Traffic to a loopback address is not counted — it never touches a NIC, and the kernel reports it on both ends of the socket — so the same applies to `--top` and the daily usage history
     - **Connection churn** — connections opened and closed per poll, as a chart. A spike is how a leak or a scan announces itself
     - **Host TCP** — host-wide counters from `/proc/net/snmp` and `/proc/net/netstat`, as per-minute rates: listen overflows and drops (connections the kernel refused because a service's accept queue was full — they never become a row anywhere else), SYN cookies sent, retransmitted segments, retransmit timeouts, bad segments received and resets sent. Only the counters that are moving are listed, and the problem ones are highlighted
     - **Last 24 hours** — per-minute throughput peaks kept on disk, so "when did that spike happen" is still answerable after a restart. Every other chart in the tool dies with the session
@@ -281,6 +281,16 @@ go build -o ducknetview ./cmd/ducknetview
 ./ducknetview
 ```
 
+Cross-compile a static `linux/riscv64` binary (a LicheeRV Nano, say) — the
+tarball also carries the man page, the completions, the README and the licence:
+
+```bash
+make build-riscv64   # build/ducknetview-linux-riscv64
+make dist-riscv64    # build/ducknetview_<version>_linux_riscv64.tar.gz
+```
+
+Any other target is `CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -o ducknetview ./cmd/ducknetview`.
+
 One-shot snapshot (no TUI), handy for scripts and cron:
 
 ```bash
@@ -407,7 +417,11 @@ sudo systemctl enable --now ducknetview
 It runs under a `DynamicUser` with no privileges (the socket counters need
 none), keeps its config and history in `/var/lib/ducknetview/ducknetview/`,
 logs events to `/var/log/ducknetview/`, and serves metrics on `127.0.0.1:9847`.
-Edit the unit to change any of that.
+Edit the unit to change any of that. The unit runs `--check-config` first and
+refuses to start on a config that fails it; systemd then gives up after five
+attempts in two minutes rather than retrying for ever, and
+`systemctl reset-failed ducknetview` clears that once the file is fixed.
+`systemctl reload ducknetview` re-reads the config in place (`SIGHUP`).
 
 Without privileges it **cannot tell which process owns another user's socket**
 — the kernel only shows `/proc/<pid>/fd` to the owner, root, or a holder of
@@ -418,7 +432,7 @@ saying how many there are. The unit carries commented-out capability lines
 that lift this; enabling them is a deliberate trade-off, since
 `CAP_SYS_PTRACE` is a powerful capability.
 
-`dpkg-deb` is required. When cross-compiling, `CGO_ENABLED=0` is used.
+`dpkg-deb` is required. The binary is always built with `CGO_ENABLED=0`: a binary linked statically against one distribution's glibc crashes on a host whose NSS modules come from a different one, and the pure-Go build depends on nothing the target provides.
 
 ---
 
@@ -513,13 +527,16 @@ rather than loading as an empty table that silently never matches.
 ```
 
 The action names are the ones the help overlay lists. A binding is ignored —
-not obeyed — when the action is unknown, the key is reserved (`ctrl+c`, `tab`,
+not obeyed — when the action is unknown, the key cannot be sent by a keyboard,
+the key is reserved (`ctrl+c`, `tab`,
 `shift+tab`, the arrows, `pgup`/`pgdown`, `home`/`end`, `esc`, `ctrl+u`, the
 digits `1`–`7`) or another action already owns the key. Rebinding an action
 takes its default key away from it, so one press never does two things. Key
 names are Bubble Tea's: a printable character as itself (`Z`, `!`), and
-`f1`–`f12`, `ctrl+…`, `alt+…` for the rest. A name that no key ever produces is
-not detected, and leaves the action unreachable. Bindings apply to the tabs
+`f1`–`f20`, `enter`, `space`, `ctrl+…`, `alt+…` and `shift+…` for the rest. A
+name that no key produces (`zz`, `control-x`) is reported by `--check-config`
+and ignored, so the action keeps its default key rather than becoming
+unreachable. Bindings apply to the tabs
 only: overlays and confirmation prompts (the kill prompt's `t`/`k`/`h`, the
 views overlay's `n`/`d`) keep the letters they show on screen.
 
@@ -679,11 +696,12 @@ ROADMAP.md         - the feature backlog, in priority tiers
 - Process ↔ port mapping may require elevated privileges depending on OS.
 - Signalling a process (`x`) offers SIGTERM / SIGKILL / SIGHUP and only succeeds for processes you own (or when running with sufficient privileges); failures are reported on the status line.
 - Settings are persisted to `${XDG_CONFIG_HOME:-~/.config}/ducknetview/config.json` as you change them — including the quick filters, the search mode and the last open tab. Delete that file to reset to defaults; malformed contents are ignored, and out-of-range values fall back to the default rather than wedging the UI. See [Configuration](#configuration) for the full key list.
-- **Alert thresholds** have no default, because the right number is entirely site-specific; set them in the settings overlay (`,`) or by hand. See [Configuration](#configuration) for all seven rules. Each one re-fires at most once a minute per subject.
-- `--on-alert` runs its command with the event's kind, subject and detail as arguments and `DNV_EVENT_KIND/LEVEL/SUBJECT/DETAIL/AT` in the environment. It is executed directly, never through a shell, so a process name or remote address can't be interpreted as a command; a hook is given 10 seconds before it is killed.
+- **Alert thresholds** have no default, because the right number is entirely site-specific; set them in the settings overlay (`,`) or by hand. See [Configuration](#configuration) for all ten rules. Each one re-fires at most once a minute per subject.
+- `--on-alert` runs its command with the event's kind, subject and detail as arguments and `DNV_EVENT_KIND/LEVEL/SUBJECT/DETAIL/AT` in the environment. It is executed directly, never through a shell, so a process name or remote address can't be interpreted as a command; a hook is given 10 seconds, after which it and anything it started are killed (it runs in its own process group, so a backgrounded `curl` does not outlive it).
 - The **baseline** is stored in that same file as a `"baseline"` array of `"proto|bind_address"` entries plus a `"baseline_at"` timestamp. Listeners inside other network namespaces are not part of it. UDP sockets on ephemeral ports are deliberately excluded: UDP has no LISTEN state, so every outbound DNS query would otherwise register as a new listener and leave the baseline permanently dirty. They are still shown in the Ports table, and `--check-baseline` reports how many listeners it actually compared rather than how many exist.
 - The **watchlist** is a `"watchlist"` array in that config file: each entry is a CIDR (`45.9.0.0/16`), a bare IP (`8.8.8.8`), or a regular expression tested against the remote IP *and* its resolved hostname (`amazonaws|\.ru$`). Matching connections are highlighted and logged as events. `w` on the Connections tab adds and removes the highlighted remote; hand-editing is only needed for CIDRs and regexes.
 - `e` exports the active tab to `ducknetview_<tab>_<timestamp>.csv` in the current working directory.
+- **Names are escaped, not trusted.** A process name, command line, user, unit or reverse-DNS name is chosen by someone else, and a terminal obeys what it is sent, so control characters, invalid UTF-8 and bidirectional overrides are shown in their escaped spelling (`\x1b`, `\n`) in the TUI, `--once`, `--json`, the CSV export and the metrics labels. A snapshot loaded with `--from`, or fetched over `ssh://`, is cleaned the same way on the way in, so a hostile remote host cannot drive your terminal either. The daemon's stdout log escapes them the same way, and a CSV cell a spreadsheet would read as a formula (one starting with `=`, `+`, `-` or `@`) is prefixed with an apostrophe.
 - Service names come from `/etc/services` when readable, with a small built-in fallback for common ports.
 - **Throughput** is read from the kernel's per-socket counters (`tcpi_bytes_acked` / `tcpi_bytes_received`) over netlink `sock_diag`, the same source as `ss -ti`, and turned into a rate by diffing consecutive polls. This is Linux-only and TCP-only: UDP has no equivalent accounting, and neither do other platforms, where the RX/TX columns are hidden rather than shown empty. No elevated privileges are needed for the host's own sockets — the kernel reports other users' sockets to unprivileged callers, exactly as `ss` does; sockets inside other network namespaces (containers) need root. Rates appear one poll after a connection is first seen, since a rate needs two samples.
 - **CPU%** is sampled between polls rather than averaged over the process lifetime, so a process that has just started working shows it. It can exceed 100% on multi-core hosts. The very first sighting of a PID falls back to the lifetime average, because one sample can't make a rate.
@@ -695,7 +713,7 @@ ROADMAP.md         - the feature backlog, in priority tiers
 - Copy-to-clipboard (`y`) uses `atotto/clipboard`. On Linux this shells out to `xclip`/`xsel` (X11) or `wl-copy` (Wayland) — install one of them, otherwise the copy fails with a status message.
 - **Session totals** are accumulated from the per-poll deltas, so they cover what happened while the tool was watching — not the whole life of a socket that predates it. The per-host and per-process tables are capped at 2048 entries, evicting the quietest first.
 - **Closed connections** keep the socket's final counters, which *are* its lifetime totals. The last 200 are retained; signalling from a closed row is deliberately disabled, since the PID may already have been recycled onto an unrelated process.
-- The **event log** records *changes*, so the first poll after startup establishes a baseline rather than reporting every existing listener and interface as new — except that listeners outside a saved listener baseline are reported once, as `baseline_drift`. It keeps its last 500 entries in memory; use `--log-events` for anything that needs to outlive the session. That file is rotated at 8 MiB, keeping one previous generation as `.1`.
+- The **event log** records *changes*, so the first poll after startup establishes a baseline rather than reporting every existing listener and interface as new — except that listeners outside a saved listener baseline are reported once, as `baseline_drift`. It keeps its last 500 entries in memory; use `--log-events` for anything that needs to outlive the session. That file is rotated at 8 MiB, keeping one previous generation as `.1`. If something else renames or removes it — `logrotate`, say — the path is opened again within a second, so a rotated log does not swallow the events that follow.
 - **Latency probes** measure a TCP handshake, counting a refused connection as a valid timing (the RST travelled the same path a SYN-ACK would have). Only the default gateways are probed by default (one per address family), so nothing leaves the LAN unless `latency_targets` says so. A `--json` snapshot carries one such probe, measured while the sampler is already waiting out its second, so it costs no extra time.
 - **`--daemon`** runs the same model under Bubble Tea with no renderer and no input attached, so there is one implementation of the polling, the rates and the rules rather than two. It takes the ordinary exit path on `SIGINT`/`SIGTERM`, which is what writes the day's usage totals — a hard stop would lose them.
 - **`--from ssh://host`** executes `ssh -o BatchMode=yes HOST ducknetview --json` directly, never through a shell, and the arguments are a fixed template rather than anything taken from the target, so a host name cannot smuggle in options. One fetch is bounded at 20 seconds and a second is never started behind a slow one. `BatchMode` means it will not sit waiting for a password; set up a key or an agent first.
