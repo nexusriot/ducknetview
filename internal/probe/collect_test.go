@@ -1,6 +1,12 @@
 package probe
 
-import "testing"
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // TestCollectProcLimit exercises the single-enumeration collector against the
 // real system. Socket enumeration may be unavailable in restricted sandboxes,
@@ -82,4 +88,40 @@ func TestTruncateProcsIgnoresIdleProcesses(t *testing.T) {
 	if len(kept) != 5 {
 		t.Errorf("kept %d processes, want exactly the limit when nothing is transferring", len(kept))
 	}
+}
+
+// AF_UNIX sockets are never shown, so they must not be counted either: on a
+// real host systemd was ranked with 36 "connections" for 2 inet sockets and
+// 81 unix ones. This process opens many unix sockets and one TCP listener;
+// its ConnCount must reflect only the latter.
+func TestCollectIgnoresUnixSockets(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("tcp listen: %v", err)
+	}
+	defer ln.Close()
+	dir := t.TempDir()
+	for i := 0; i < 20; i++ {
+		u, err := net.Listen("unix", filepath.Join(dir, fmt.Sprintf("s%d", i)))
+		if err != nil {
+			t.Skipf("unix listen: %v", err)
+		}
+		defer u.Close()
+	}
+
+	info, err := Collect(0)
+	if err != nil {
+		t.Skipf("Collect unavailable in this environment: %v", err)
+	}
+	self := int32(os.Getpid())
+	for _, p := range info.Procs {
+		if p.PID != self {
+			continue
+		}
+		if p.ConnCount >= 20 {
+			t.Fatalf("ConnCount = %d: unix sockets are being counted as connections", p.ConnCount)
+		}
+		return
+	}
+	t.Skip("own process not attributed (no /proc/self/fd access?)")
 }

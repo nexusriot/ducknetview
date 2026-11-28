@@ -109,9 +109,15 @@ func (m Model) detailContent() (string, bool) {
 			kv("Accept q", queueStyle(ratio).Render(fmt.Sprintf("%d waiting of %d backlog (%.0f%%)",
 				p.AcceptQueue, p.Backlog, ratio*100)))
 		}
+		if p.Proto == "tcp" {
+			kv("Clients", fmt.Sprintf("%d established (F lists them)", p.Clients))
+		}
 		kv("PID", fmt.Sprintf("%d", p.PID))
 		kv("Process", p.Process)
 		writeProcDetail(&b, kv, p.PID)
+		if p.Proto == "tcp" {
+			m.writeListenerSources(&b, p)
+		}
 
 	case tabProcs:
 		rows := m.filteredProcs()
@@ -166,6 +172,7 @@ func (m Model) detailContent() (string, bool) {
 			c := cc.conn
 			b.WriteString(titleStyle.Render("Closed connection") + "\n\n")
 			kv("Protocol", c.Proto)
+			kv("Direction", directionDetail(c.Direction))
 			kv("Local", c.Local)
 			if c.NetNS != "" {
 				kv("Netns", c.NetNS)
@@ -225,6 +232,7 @@ func (m Model) detailContent() (string, bool) {
 			c := rows[m.connsCursor]
 			b.WriteString(titleStyle.Render("Connection") + "\n\n")
 			kv("Protocol", c.Proto)
+			kv("Direction", directionDetail(c.Direction))
 			kv("Local", c.Local)
 			if c.NetNS != "" {
 				kv("Netns", c.NetNS)
@@ -387,4 +395,77 @@ func (m Model) renderQuitConfirm() string {
 	b.WriteString("  " + okStyle.Render("y") + subtleStyle.Render(" quit") + "   " +
 		okStyle.Render("any other key") + subtleStyle.Render(" stay"))
 	return boxStyle.Width(min(m.w-2, 80)).Height(m.bodyHeight()).Render(b.String())
+}
+
+// directionDetail spells a connection's direction out for the detail overlay.
+func directionDetail(dir string) string {
+	switch dir {
+	case probe.DirIn:
+		return "inbound (a peer connected to a listener here)"
+	case probe.DirOut:
+		return "outbound (this host connected out)"
+	}
+	return "unknown (UDP has no accept)"
+}
+
+// detailSources and detailSubnets bound the listener detail's source lists.
+const (
+	detailSources = 10
+	detailSubnets = 5
+)
+
+// writeListenerSources lists who is connected to a listener, busiest first:
+// the question a sudden jump in its CLIENTS count raises. Subnets are shown
+// as well when they gather several addresses, which is how a scan spread over
+// a block shows up.
+func (m Model) writeListenerSources(b *strings.Builder, p probe.ListenPort) {
+	sources := probe.SourcesByListener(m.ports, m.conns)[probe.ListenerID(p)]
+	if len(sources) == 0 {
+		return
+	}
+	total := 0
+	for _, s := range sources {
+		total += s.Conns
+	}
+	b.WriteString("\n" + titleStyle.Render("Top sources") + "  " +
+		subtleStyle.Render(fmt.Sprintf("%d inbound %s from %d %s, any state",
+			total, pluralWord(total, "connection", "connections"),
+			len(sources), pluralWord(len(sources), "address", "addresses"))) + "\n")
+	for i, s := range sources {
+		if i == detailSources {
+			b.WriteString(subtleStyle.Render(fmt.Sprintf("  … %d more", len(sources)-i)) + "\n")
+			break
+		}
+		name := ""
+		if m.dnsCache != nil {
+			name = m.dnsCache[s.Addr]
+		}
+		b.WriteString(fmt.Sprintf("  %-39s %5d  %s  %s\n", s.Addr, s.Conns,
+			subtleStyle.Render(fmt.Sprintf("%d est", s.Established)), name))
+	}
+
+	var crowds []probe.SourceCount
+	for _, s := range probe.TopSubnets(sources) {
+		if s.Addrs > 1 {
+			crowds = append(crowds, s)
+		}
+	}
+	if len(crowds) == 0 {
+		return
+	}
+	b.WriteString("\n" + titleStyle.Render("Top subnets") + "\n")
+	for i, s := range crowds {
+		if i == detailSubnets {
+			break
+		}
+		b.WriteString(fmt.Sprintf("  %-39s %5d  %s\n", s.Addr, s.Conns,
+			subtleStyle.Render(fmt.Sprintf("from %d addresses", s.Addrs))))
+	}
+}
+
+func pluralWord(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

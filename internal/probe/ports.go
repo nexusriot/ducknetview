@@ -34,6 +34,10 @@ type ListenPort struct {
 	// and report one of their queues.
 	AcceptQueue uint32
 	Backlog     uint32
+
+	// Clients is the number of established inbound connections this TCP
+	// listener is serving (see ClassifyDirections).
+	Clients int `json:",omitempty"`
 }
 
 // QueueRatio is how full the accept queue is, 0–1 (it can exceed 1 briefly,

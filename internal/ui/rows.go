@@ -51,7 +51,7 @@ func userOrDash(user string) string { return dashIfEmpty(user) }
 // anyNetNS reports whether any socket on screen lives in another network
 // namespace, deciding whether the NETNS column is worth its width: on a host
 // without containers every row would say "host".
-func (m Model) anyNetNS() bool {
+func (m *Model) anyNetNS() bool {
 	for _, p := range m.ports {
 		if p.NetNS != "" {
 			return true
@@ -73,11 +73,15 @@ func netnsLabel(ns string) string {
 	return ns
 }
 
-// netnsSearchField is what a search matches a row's namespace against. "host"
-// is only offered once the NETNS column shows it; before that, searching for
-// "host" would match every row for a reason nobody can see.
-func (m Model) netnsSearchField(ns string) string {
-	if ns == "" && !m.anyNetNS() {
+// netnsSearchLabel is what a search matches a row's namespace against. "host"
+// is only offered once the NETNS column shows it (anyNS); before that,
+// searching for "host" would match every row for a reason nobody can see.
+//
+// anyNS is computed once by the caller: anyNetNS scans every socket, and
+// asking it per row made filtering quadratic — ~120 ms per render at 2000
+// connections, re-run on every keypress and every reverse-DNS reply.
+func netnsSearchLabel(ns string, anyNS bool) string {
+	if ns == "" && !anyNS {
 		return ""
 	}
 	return netnsLabel(ns)
@@ -184,6 +188,18 @@ func (m Model) securityCounts() (exposed, public, watch int) {
 	return
 }
 
+// publicOutbound counts the connections to public addresses that this host
+// opened, as opposed to peers connecting in to its services.
+func (m Model) publicOutbound() int {
+	n := 0
+	for _, c := range m.conns {
+		if c.Direction == probe.DirOut && probe.IPScope(stripPort(c.Remote)) == "public" {
+			n++
+		}
+	}
+	return n
+}
+
 // isTeardownState reports whether a TCP state is a closing/teardown state that
 // the "active" connection filter hides.
 func isTeardownState(state string) bool {
@@ -196,7 +212,7 @@ func isTeardownState(state string) bool {
 
 // passProtoFilter / passIPVerFilter apply the protocol and IP-version quick
 // filters shared by the ports and connections tabs.
-func (m Model) passProtoFilter(proto string) bool {
+func (m *Model) passProtoFilter(proto string) bool {
 	switch m.protoFilter {
 	case 1:
 		return proto == "tcp"
@@ -206,7 +222,7 @@ func (m Model) passProtoFilter(proto string) bool {
 	return true
 }
 
-func (m Model) passIPVerFilter(hostport string) bool {
+func (m *Model) passIPVerFilter(hostport string) bool {
 	if m.ipVerFilter == 0 {
 		return true
 	}
@@ -221,7 +237,7 @@ func (m Model) passIPVerFilter(hostport string) bool {
 // passUserFilter applies the "only my processes" quick filter. Rows whose owner
 // could not be determined are kept: hiding them would silently drop system
 // sockets the user may well own.
-func (m Model) passUserFilter(owner string) bool {
+func (m *Model) passUserFilter(owner string) bool {
 	if !m.onlyMine || m.currentUser == "" {
 		return true
 	}
@@ -230,7 +246,7 @@ func (m Model) passUserFilter(owner string) bool {
 
 // passConnFilters combines the protocol, IP-version, state and user quick
 // filters for a connection row (used by both the flat and grouped views).
-func (m Model) passConnFilters(c probe.Conn) bool {
+func (m *Model) passConnFilters(c probe.Conn) bool {
 	// The drill is checked first: it is the narrowest thing on screen, and the
 	// cheapest to reject on.
 	if !m.drill.matches(c) {
@@ -245,6 +261,9 @@ func (m Model) passConnFilters(c probe.Conn) bool {
 	if m.publicOnly && probe.IPScope(stripPort(c.Remote)) != "public" {
 		return false
 	}
+	if !m.passDirFilter(c) {
+		return false
+	}
 	switch m.connStateFilter {
 	case 1:
 		return c.State == "ESTABLISHED"
@@ -254,14 +273,61 @@ func (m Model) passConnFilters(c probe.Conn) bool {
 	return true
 }
 
+// passDirFilter applies the inbound / outbound quick filter. A connection whose
+// direction is unknown (UDP) is shown under neither, since claiming it for
+// either would be a guess.
+func (m *Model) passDirFilter(c probe.Conn) bool {
+	switch m.connDirFilter {
+	case 1:
+		return c.Direction == probe.DirIn
+	case 2:
+		return c.Direction == probe.DirOut
+	}
+	return true
+}
+
+// dirCell renders a DIR cell. Inbound is dimmed: on a server it is most rows,
+// and the outbound ones — what this host chose to reach — are the news.
+func dirCell(dir string, width int) string {
+	s := padRight(trunc(dashIfEmpty(dir), width), width)
+	if dir == probe.DirOut {
+		return s
+	}
+	return subtleStyle.Render(s)
+}
+
+// clientsCell renders a listener's CLIENTS cell: the count for TCP, a dash for
+// UDP (which has no accept and so no clients to count), and a dimmed 0.
+func clientsCell(p probe.ListenPort, width int) string {
+	if p.Proto != "tcp" {
+		return subtleStyle.Render(padRight("-", width))
+	}
+	s := padRight(fmt.Sprintf("%d", p.Clients), width)
+	if p.Clients == 0 {
+		return subtleStyle.Render(s)
+	}
+	return s
+}
+
+// dirFilterLabel names a direction filter value for the filter summary.
+func dirFilterLabel(v int) string {
+	switch v {
+	case 1:
+		return "inbound"
+	case 2:
+		return "outbound"
+	}
+	return ""
+}
+
 // isWatched reports whether a remote "ip:port" matches the configured watchlist.
-func (m Model) isWatched(remote string) bool {
+func (m *Model) isWatched(remote string) bool {
 	return m.isWatchedIP(stripPort(remote))
 }
 
 // isWatchedIP matches a bare IP (no port) against the watchlist, testing the raw
 // IP and (when known) its resolved hostname.
-func (m Model) isWatchedIP(ip string) bool {
+func (m *Model) isWatchedIP(ip string) bool {
 	if m.watch == nil {
 		return false
 	}
@@ -275,7 +341,7 @@ func (m Model) isWatchedIP(ip string) bool {
 // anyFilterActive reports whether a non-default quick filter is set (used to
 // decide whether to show the filter summary line).
 func (m Model) anyFilterActive() bool {
-	return m.connStateFilter != 0 || m.protoFilter != 0 || m.ipVerFilter != 0 ||
+	return m.connStateFilter != 0 || m.connDirFilter != 0 || m.protoFilter != 0 || m.ipVerFilter != 0 ||
 		m.publicOnly || m.onlyMine || m.ifaceFilter != "" || m.drill != nil
 }
 
@@ -299,6 +365,9 @@ func (m Model) filterLabel() string {
 		parts = append(parts, "established")
 	case 2:
 		parts = append(parts, "active")
+	}
+	if d := dirFilterLabel(m.connDirFilter); d != "" {
+		parts = append(parts, d)
 	}
 	if m.publicOnly {
 		parts = append(parts, "public")
@@ -336,9 +405,14 @@ func isNoiseIface(ii probe.IfaceInfo) bool {
 // They are shared by the renderers, the row cursor and the copy/export paths.
 func (m Model) filteredPorts() []probe.ListenPort {
 	q := newMatcher(m.filterQuery(m.portsQuery))
+	anyNS := q.empty() || m.anyNetNS()
 	out := make([]probe.ListenPort, 0, len(m.ports))
 	for _, p := range m.ports {
 		if !m.passProtoFilter(p.Proto) || !m.passIPVerFilter(p.Local) || !m.passUserFilter(p.User) {
+			continue
+		}
+		if q.empty() {
+			out = append(out, p)
 			continue
 		}
 		proc := p.Process
@@ -351,7 +425,7 @@ func (m Model) filteredPorts() []probe.ListenPort {
 		}
 		// The namespace label is searchable, which doubles as a per-container
 		// (or "host") filter.
-		if !q.match(local, proc, p.Proto, probe.ServiceName(portOf(p.Local), p.Proto), p.User, p.Unit, m.netnsSearchField(p.NetNS)) {
+		if !q.match(local, proc, p.Proto, probe.ServiceName(portOf(p.Local), p.Proto), p.User, p.Unit, netnsSearchLabel(p.NetNS, anyNS)) {
 			continue
 		}
 		out = append(out, p)
@@ -394,9 +468,14 @@ func (m Model) filteredProcs() []procRow {
 
 func (m Model) filteredConns() []probe.Conn {
 	q := newMatcher(m.filterQuery(m.connsQuery))
+	anyNS := q.empty() || m.anyNetNS()
 	out := make([]probe.Conn, 0, len(m.conns))
 	for _, c := range m.conns {
 		if !m.passConnFilters(c) {
+			continue
+		}
+		if q.empty() {
+			out = append(out, c)
 			continue
 		}
 		proc := c.Process
@@ -404,7 +483,7 @@ func (m Model) filteredConns() []probe.Conn {
 			proc = "-"
 		}
 		if !q.match(c.Local, c.Remote, m.dnsDisplay(c.Remote), proc, c.State, c.Proto,
-			probe.ServiceName(portOf(c.Remote), c.Proto), c.User, m.netnsSearchField(c.NetNS)) {
+			probe.ServiceName(portOf(c.Remote), c.Proto), c.User, netnsSearchLabel(c.NetNS, anyNS)) {
 			continue
 		}
 		out = append(out, c)
@@ -805,7 +884,7 @@ func (m Model) ifaceFor(c probe.Conn) string {
 
 // passIfaceFilter applies the interface filter, which answers the question the
 // Interfaces tab cannot: what is actually going over the VPN?
-func (m Model) passIfaceFilter(c probe.Conn) bool {
+func (m *Model) passIfaceFilter(c probe.Conn) bool {
 	if m.ifaceFilter == "" {
 		return true
 	}

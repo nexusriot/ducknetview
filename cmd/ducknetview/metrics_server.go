@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -55,6 +56,12 @@ type metricsCache struct {
 	// than by sampling the host again. It is attached after the listener is
 	// bound, because binding has to be able to fail before a program exists.
 	session statsSource
+
+	// sendPending is set while a StatsRequest has not yet been taken by the
+	// update loop. Program.Send blocks until it is, so a wedged loop would
+	// otherwise hang every scrape regardless of statsTimeout; and a request
+	// still queued is not followed by another.
+	sendPending atomic.Bool
 }
 
 // attach points the cache at a running session. Scrapes arriving before this
@@ -94,8 +101,16 @@ func (c *metricsCache) produce() (string, error) {
 	// The session owns the model, so it is asked for a copy rather than read
 	// directly. A session that is wedged must not hang the scrape: it falls
 	// back to sampling, which is slower but always answerable.
+	if c.sendPending.Load() {
+		return metricsBody() // the last request is still stuck in Send
+	}
 	reply := make(chan ui.SessionStats, 1)
-	c.session.Send(ui.StatsRequest{Reply: reply})
+	c.sendPending.Store(true)
+	session := c.session
+	go func() {
+		session.Send(ui.StatsRequest{Reply: reply})
+		c.sendPending.Store(false)
+	}()
 	select {
 	case stats := <-reply:
 		return ui.FormatLiveMetrics(stats, version.Version), nil

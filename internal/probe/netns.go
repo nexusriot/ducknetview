@@ -394,7 +394,7 @@ func parseDockerProxyArgs(args []string) (publication, bool) {
 	if ip := net.ParseIP(p.containerIP); ip != nil {
 		p.containerIP = ip.String()
 	}
-	p.host = hostIP + ":" + hostPort
+	p.host = CanonicalHostPort(hostIP + ":" + hostPort)
 	return p, true
 }
 

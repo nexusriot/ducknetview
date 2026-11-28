@@ -187,6 +187,7 @@ type Model struct {
 
 	dnsCache map[string]string // ip -> hostname (empty string means resolved but no PTR)
 	dnsTried map[string]bool   // ip -> already attempted (don't retry within session)
+	dnsBusy  bool              // a reverse-DNS batch is in flight
 
 	externalIP          string
 	externalIPErr       error
@@ -295,6 +296,7 @@ type Model struct {
 
 	// Connections/ports quick filters (session-only, not persisted).
 	connStateFilter int  // 0 all · 1 established · 2 active (exclude teardown)
+	connDirFilter   int  // 0 all · 1 inbound · 2 outbound
 	protoFilter     int  // 0 all · 1 tcp · 2 udp
 	ipVerFilter     int  // 0 all · 1 IPv4 · 2 IPv6
 	publicOnly      bool // show only connections to public (routable) remotes
@@ -362,6 +364,11 @@ type Model struct {
 	remoteErr  error
 	remoteAt   time.Time
 	remoteBusy bool
+	// connBusy is set while a socket enumeration is running. On a busy host
+	// probe.Collect can outlast the poll interval, and a second one started
+	// behind it could land first: the older result then arrives last and the
+	// byte deltas are counted twice into the session totals.
+	connBusy bool
 
 	// Host network configuration (see routes.go), refreshed on its own slow
 	// cadence because it rarely changes.
@@ -673,11 +680,15 @@ func fetchConnInfoCmd() tea.Cmd {
 	return func() tea.Msg {
 		info, err := probe.Collect(80)
 		if err != nil {
-			return errMsg{err}
+			return connFetchErrMsg{err}
 		}
 		return connInfoMsg(info)
 	}
 }
+
+// connFetchErrMsg is a failed socket enumeration; unlike a bare errMsg it also
+// releases connBusy.
+type connFetchErrMsg struct{ error }
 
 func fetchExternalIPCmd() tea.Cmd {
 	return func() tea.Msg {
@@ -831,8 +842,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if !m.paused {
 			cmds = append(cmds, m.refreshCmd())
-			if now := time.Now(); now.Sub(m.lastConnFetch) >= m.socketInterval() {
+			if now := time.Now(); !m.connBusy && now.Sub(m.lastConnFetch) >= m.socketInterval() {
 				m.lastConnFetch = now
+				m.connBusy = true
 				cmds = append(cmds, fetchConnInfoCmd())
 			}
 			if now := time.Now(); now.Sub(m.lastHostState) >= hostStateInterval {
@@ -857,7 +869,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case connFetchErrMsg:
+		m.connBusy = false
+		m.err = msg.error
+		return m, nil
+
 	case connInfoMsg:
+		m.connBusy = false
 		if m.snapshotOnly {
 			return m, nil
 		}
@@ -910,6 +928,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.connsVP.SetContent(m.connsText)
 		}
 		return m, nil
+
+	case dnsBatchMsg:
+		m.dnsBusy = false
+		if m.dnsCache == nil {
+			m.dnsCache = map[string]string{}
+		}
+		for _, r := range msg.results {
+			m.dnsCache[r.ip] = r.name
+		}
+		// Chain the next batch at once rather than waiting for the next poll.
+		cmds := m.kickConnLookups()
+		if m.activeTab == tabConns && m.connsRevDNS {
+			m.connsText = m.renderConnsText()
+			m.connsText = hardClipLinesToWidth(m.connsText, m.connsVP.Width)
+			m.connsVP.SetContent(m.connsText)
+		}
+		return m, tea.Batch(cmds...)
 
 	case copyResultMsg:
 		if msg.err != nil {
@@ -1273,8 +1308,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.lastConnFetch = time.Now()
 				m.lastHostState = time.Now()
 				m.status = "Refreshing…"
-				return m, tea.Batch(m.refreshCmd(), fetchConnInfoCmd(), fetchHostStateCmd(),
-					measureLatencyCmd(m.latencyTargets()))
+				cmds := []tea.Cmd{m.refreshCmd(), fetchHostStateCmd(), measureLatencyCmd(m.latencyTargets())}
+				if !m.connBusy {
+					m.connBusy = true
+					cmds = append(cmds, fetchConnInfoCmd())
+				}
+				return m, tea.Batch(cmds...)
 			}
 
 		case "r":
@@ -1421,6 +1460,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Cycle the connection state filter (Connections tab only).
 			if !m.anySearching() && m.activeTab == tabConns {
 				m.connStateFilter = (m.connStateFilter + 1) % 3
+				m.applyFilterChange()
+				return m, nil
+			}
+
+		case "D":
+			// Cycle the direction filter (Connections tab only).
+			if !m.anySearching() && m.activeTab == tabConns {
+				m.connDirFilter = (m.connDirFilter + 1) % 3
 				m.applyFilterChange()
 				return m, nil
 			}
@@ -1819,6 +1866,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) View() string {
+	// Bubble Tea asks for a frame after every update even with no renderer;
+	// headless, nobody will ever see it.
+	if m.headless {
+		return ""
+	}
 	header := m.renderHeader()
 
 	var body string
@@ -1862,7 +1914,32 @@ func (m Model) View() string {
 	footer = clampToWidthOneLine(footer, m.w)
 	footer = lipgloss.NewStyle().Width(m.w).Render(footer)
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer) + "\x1b[0m"
+	return fitToWindow(lipgloss.JoinVertical(lipgloss.Left, header, body, footer), m.w, m.h) + "\x1b[0m"
+}
+
+// fitToWindow guarantees a frame never exceeds the terminal. On a very small
+// window the bordered panes wrap their headings and outgrow the height; a frame
+// taller than the screen scrolls it, and Bubble Tea's line-diffing renderer then
+// no longer knows what is on screen, so the display stays garbled even after the
+// window grows back. Overflowing lines are dropped from just above the footer,
+// so the header and the key hints survive. A zero size (before the first
+// WindowSizeMsg) leaves the frame alone.
+func fitToWindow(s string, w, h int) string {
+	if w <= 0 || h <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) > h {
+		if h == 1 {
+			lines = lines[:1]
+		} else {
+			lines = append(lines[:h-1], lines[len(lines)-1])
+		}
+	}
+	for i := range lines {
+		lines[i] = ansiSafeTruncate(lines[i], w)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderHeader() string {
@@ -1983,6 +2060,7 @@ func (m Model) helpText() string {
 	bound("filter-proto", "cycle protocol filter (all / tcp / udp)")
 	bound("filter-ipver", "cycle IP version filter (all / v4 / v6)")
 	bound("filter-state", "cycle connection state (all / established / active)")
+	bound("filter-direction", "cycle connection direction (all / inbound / outbound)")
 	bound("filter-public", "connections: show public remotes only")
 	bound("filter-mine", "show only my processes")
 	b.WriteString("\n")
@@ -2067,6 +2145,11 @@ func (m Model) viewOverview() string {
 	}
 	sec := fmt.Sprintf("Security: %s exposed listeners · %s public conns",
 		countStyled(exposed, true), countStyled(public, false))
+	// On a server most public connections are clients arriving; the ones
+	// this host opened itself are the number worth a glance.
+	if out := m.publicOutbound(); public > 0 {
+		sec += fmt.Sprintf(" (%d outbound)", out)
+	}
 	if watch > 0 {
 		sec += " · " + errStyle.Render(fmt.Sprintf("%d watchlist hits", watch))
 	}
@@ -2212,6 +2295,7 @@ func (m Model) connsColumns() colSpecs {
 	w -= gutterWidth
 
 	colProto := 4
+	colDir := 3
 	colSvc := 9
 	colState := 11
 	colAge := 6
@@ -2234,7 +2318,7 @@ func (m Model) connsColumns() colSpecs {
 	showNetNS := m.anyNetNS()
 
 	// Remaining width split between LOCAL, REMOTE, PROCESS.
-	fixed := colProto + 2 + colSvc + 2 + colState + 2 + colAge + 2 + colPID + 2
+	fixed := colProto + 2 + colDir + 2 + colSvc + 2 + colState + 2 + colAge + 2 + colPID + 2
 	if showIface {
 		fixed += colIface + 2
 	}
@@ -2260,6 +2344,7 @@ func (m Model) connsColumns() colSpecs {
 
 	cols := colSpecs{
 		{key: "proto", title: "PR", width: colProto, sort: "proto"},
+		{key: "dir", title: "DIR", width: colDir},
 		{key: "local", title: "LOCAL", width: colLocal, sort: "local"},
 		{key: "remote", title: "REMOTE", width: colRemote, sort: "remote"},
 		{key: "svc", title: "SVC", width: colSvc},
@@ -2306,6 +2391,7 @@ func (m Model) renderConnsText() string {
 
 	cols := m.connsColumns()
 	colProto := cols.width("proto")
+	colDir := cols.width("dir")
 	colLocal := cols.width("local")
 	colRemote := cols.width("remote")
 	colSvc := cols.width("svc")
@@ -2381,6 +2467,7 @@ func (m Model) renderConnsText() string {
 		cells := map[string]string{
 			"proto": proto, "local": local, "remote": remote, "svc": svc,
 			"state": state, "age": age, "pid": pid, "process": procTr,
+			"dir":   dirCell(c.Direction, colDir),
 			"iface": padRight(trunc(dashIfEmpty(m.ifaceFor(c)), colIface), colIface),
 			"owner": q.highlight(padRight(trunc(dashIfEmpty(m.ownerOf(c.Remote)), colOwner), colOwner)),
 			"netns": netnsCell(c.NetNS, colNetNS, q),
@@ -2556,8 +2643,12 @@ func (m Model) portsColumns() colSpecs {
 	if colNetNS > 0 {
 		netnsSpan = colNetNS + 2
 	}
-	colLocal := min(30, max(16, w-colProto-colSvc-colUser-colPID-colUnit-queueW-netnsSpan-2-2-2-2-1-10))
-	rest := w - (colProto + 2 + colLocal + 2 + colSvc + 2 + colUser + 2 + colPID + 2 + colUnit + queueW + netnsSpan)
+	// Established inbound connections per listener: which service is
+	// actually being used, and by how many.
+	colClients := 7
+	clientsW := colClients + 2
+	colLocal := min(30, max(16, w-colProto-colSvc-colUser-colPID-colUnit-queueW-netnsSpan-clientsW-2-2-2-2-1-10))
+	rest := w - (colProto + 2 + colLocal + 2 + colSvc + 2 + colUser + 2 + colPID + 2 + colUnit + queueW + netnsSpan + clientsW)
 	if rest < 5 {
 		rest = 5
 	}
@@ -2578,6 +2669,7 @@ func (m Model) portsColumns() colSpecs {
 	if colQueue > 0 {
 		cols = append(cols, colSpec{key: "queue", title: "QUEUE", width: colQueue, sort: "queue"})
 	}
+	cols = append(cols, colSpec{key: "clients", title: "CLIENTS", width: colClients, sort: "clients"})
 	cols = append(cols, colSpec{key: "process", title: "PROCESS", width: rest, sort: "process"})
 	return m.visible(cols)
 }
@@ -2653,6 +2745,7 @@ func (m Model) renderPortsText() string {
 	colUnit := cols.width("unit")
 	colPID := cols.width("pid")
 	colQueue := cols.width("queue")
+	colClients := cols.width("clients")
 	colNetNS := cols.width("netns")
 	rest := cols.width("process")
 
@@ -2721,7 +2814,8 @@ func (m Model) renderPortsText() string {
 			"proto": proto, "local": localTr, "svc": svcTr,
 			"user": userTr, "unit": unitCell(p.Unit, colUnit, q), "pid": pid,
 			"queue": queueCell(p, colQueue), "process": procTr,
-			"netns": netnsCell(p.NetNS, colNetNS, q),
+			"clients": clientsCell(p, colClients),
+			"netns":   netnsCell(p.NetNS, colNetNS, q),
 		}) + "\n")
 	}
 
@@ -3427,6 +3521,11 @@ func (m *Model) applyNetSnapshot(snap probe.NetSnapshot) {
 func (m *Model) applyConnInfo(info probe.ConnInfo, now time.Time) []tea.Cmd {
 	msg := info
 
+	// Collect already did both of these, but a snapshot or a remote host
+	// running an older version did not: its IPv6 is unbracketed and its
+	// connections carry no direction. Both passes are cheap and idempotent.
+	probe.CanonicalAddrs(msg.Ports, msg.Conns)
+	probe.ClassifyDirections(msg.Ports, msg.Conns)
 	m.ports = msg.Ports
 	m.procs = msg.Procs
 	m.conns = msg.Conns
@@ -3515,13 +3614,20 @@ func (m *Model) applyConnInfo(info probe.ConnInfo, now time.Time) []tea.Cmd {
 	// that has gone away entirely is no longer looked at by any rule.
 	m.noteAlertRecoveries(now)
 
+	m.pruneDNSCache(msg.Conns)
+	cmds := m.kickConnLookups()
+
+	// A headless session draws nothing and has no cursor to keep in range.
+	// Filtering, sorting and laying out every table on every poll was half
+	// the daemon's CPU, all of it for a screen that does not exist.
+	if m.headless {
+		return append(cmds, m.drainAlertHooks()...)
+	}
+
 	m.portsCursor = clampInt(m.portsCursor, 0, len(m.filteredPorts())-1)
 	m.procsCursor = clampInt(m.procsCursor, 0, len(m.filteredProcs())-1)
 	m.connsCursor = clampInt(m.connsCursor, 0, m.connsRowCount()-1)
 	m.eventsCursor = clampInt(m.eventsCursor, 0, len(m.eventRows())-1)
-
-	m.pruneDNSCache(msg.Conns)
-	cmds := m.kickConnLookups()
 
 	m.portsText = hardClipLinesToWidth(m.renderPortsText(), m.portsVP.Width)
 	m.portsVP.SetContent(m.portsText)

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nexusriot/ducknetview/internal/probe"
 )
@@ -348,5 +349,20 @@ func TestMetricsQueueSeriesAreUnique(t *testing.T) {
 	out := FormatMetrics(probe.NetSnapshot{}, probe.ConnInfo{Ports: ports}, 0, false)
 	if n := strings.Count(out, `ducknetview_listener_queue_ratio{local="0.0.0.0:80",process="nginx"}`); n != 1 {
 		t.Errorf("queue ratio series rendered %d times, want 1", n)
+	}
+}
+
+// A process name is arbitrary bytes chosen by its owner; one that is not valid
+// UTF-8 made Prometheus reject the whole scrape.
+func TestMetricsLabelsAreValidUTF8(t *testing.T) {
+	info := probe.ConnInfo{Ports: []probe.ListenPort{{
+		Proto: "tcp", Local: "0.0.0.0:8080", Process: "bad\xff\xfe\"x\\", AcceptQueue: 1, Backlog: 4,
+	}}}
+	out := FormatMetrics(probe.NetSnapshot{}, info, 0, false)
+	if !utf8.ValidString(out) {
+		t.Fatal("metrics output is not valid UTF-8")
+	}
+	if !strings.Contains(out, `process="bad�\"x\\"`) && !strings.Contains(out, "process=\"bad�\\\"x\\\\\"") {
+		t.Errorf("label not sanitised and escaped as expected:\n%s", out)
 	}
 }

@@ -54,28 +54,35 @@ func nsSockStats(pid int32) (map[string]SockStat, error) {
 	}
 
 	type result struct {
-		fd  int
+		fds []int
 		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
 		runtime.LockOSThread()
-		fd, restored, err := openDiagSocketIn(pid)
+		fds, restored, err := openDiagSocketsIn(pid, 2)
 		if restored {
 			runtime.UnlockOSThread()
 		}
-		ch <- result{fd, err}
+		ch <- result{fds, err}
 	}()
 	r := <-ch
 	if r.err != nil {
 		return nil, r.err
 	}
-	defer syscall.Close(r.fd)
+	defer func() {
+		for _, fd := range r.fds {
+			syscall.Close(fd)
+		}
+	}()
 
+	// One socket per family: a dump that ends early leaves the rest of its
+	// reply queued, and a second request on the same socket would then be
+	// refused (EBUSY) or read the first dump's tail.
 	out := make(map[string]SockStat, 32)
 	var firstErr error
-	for _, family := range []uint8{syscall.AF_INET, syscall.AF_INET6} {
-		if err := dumpTCPDiagOn(r.fd, family, out); err != nil && firstErr == nil {
+	for i, family := range []uint8{syscall.AF_INET, syscall.AF_INET6} {
+		if err := dumpTCPDiagOn(r.fds[i], family, out); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -85,17 +92,18 @@ func nsSockStats(pid int32) (map[string]SockStat, error) {
 	return out, nil
 }
 
-// openDiagSocketIn must run on a locked OS thread. restored reports whether the
-// thread is back in its original namespace (true when it never left).
-func openDiagSocketIn(pid int32) (fd int, restored bool, err error) {
+// openDiagSocketsIn opens n sock_diag sockets inside pid's network namespace.
+// It must run on a locked OS thread. restored reports whether the thread is
+// back in its original namespace (true when it never left).
+func openDiagSocketsIn(pid int32, n int) (fds []int, restored bool, err error) {
 	self, err := os.Open("/proc/thread-self/ns/net")
 	if err != nil {
-		return -1, true, err
+		return nil, true, err
 	}
 	defer self.Close()
 	target, err := os.Open("/proc/" + strconv.Itoa(int(pid)) + "/ns/net")
 	if err != nil {
-		return -1, true, err
+		return nil, true, err
 	}
 	defer target.Close()
 
@@ -103,14 +111,26 @@ func openDiagSocketIn(pid int32) (fd int, restored bool, err error) {
 		if errors.Is(err, syscall.EPERM) {
 			err = errNetNSPrivilege
 		}
-		return -1, true, err
+		return nil, true, err
 	}
-	fd, err = openDiagSocket()
-	if rerr := unix.Setns(int(self.Fd()), unix.CLONE_NEWNET); rerr != nil {
-		if fd >= 0 {
+	for i := 0; i < n && err == nil; i++ {
+		var fd int
+		if fd, err = openDiagSocket(); err == nil {
+			fds = append(fds, fd)
+		}
+	}
+	closeAll := func() {
+		for _, fd := range fds {
 			syscall.Close(fd)
 		}
-		return -1, false, rerr
 	}
-	return fd, true, err
+	if rerr := unix.Setns(int(self.Fd()), unix.CLONE_NEWNET); rerr != nil {
+		closeAll()
+		return nil, false, rerr
+	}
+	if err != nil {
+		closeAll()
+		return nil, true, err
+	}
+	return fds, true, nil
 }

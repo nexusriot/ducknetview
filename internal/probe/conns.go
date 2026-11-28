@@ -17,6 +17,11 @@ type Conn struct {
 	User    string
 	NetNS   string `json:",omitempty"` // as ListenPort.NetNS
 
+	// Direction is DirIn for a connection a peer opened to one of this
+	// host's listeners, DirOut for one this host opened, and "" where it
+	// cannot be told (UDP). See ClassifyDirections.
+	Direction string `json:",omitempty"`
+
 	// Cumulative kernel counters and health for this socket, from SockStats.
 	// TCP-only and Linux-only; zero when unavailable.
 	TxBytes uint64

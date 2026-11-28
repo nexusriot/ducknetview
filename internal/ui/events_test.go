@@ -468,6 +468,11 @@ func TestEventLogFollowsAnExternalRotation(t *testing.T) {
 			if m.eventLogErr != nil {
 				t.Errorf("following a rotation reported an error: %v", m.eventLogErr)
 			}
+			// The log names every remote and process the host talks to; a file
+			// recreated after a rotation must be as private as the first one.
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != eventLogMode {
+				t.Errorf("the recreated log has mode %v, want %v", info.Mode().Perm(), os.FileMode(eventLogMode))
+			}
 		})
 	}
 }
@@ -489,5 +494,28 @@ func TestEventLogRecheckIsThrottled(t *testing.T) {
 	m.recordEvent(event{At: time.Now(), Level: levelInfo, Kind: "two", Subject: "b"})
 	if _, err := os.Stat(path); err == nil {
 		t.Error("the path was re-checked on every event; it should be throttled")
+	}
+}
+
+// Every new public remote is remembered so it is reported once; on a busy
+// server that set grew without bound for the life of the daemon.
+func TestDstSeenIsBounded(t *testing.T) {
+	m := eventsModel()
+	m = feed(t, m, nil, nil)
+	for round := 0; round < 3; round++ {
+		conns := manyRemotes(dstSeenMax/2 + 1000)
+		for i := range conns { // a fresh set of peers every round
+			conns[i].Remote = "198." + strconv.Itoa(round+10) + "." + strconv.Itoa(i/256%256) + "." + strconv.Itoa(i%256) + ":443"
+		}
+		m = feed(t, m, nil, conns)
+	}
+	if n := len(m.dstSeen); n > dstSeenMax {
+		t.Fatalf("dstSeen holds %d remotes, cap is %d", n, dstSeenMax)
+	}
+	// What is still connected must still be remembered, or it would be
+	// reported again on the next poll.
+	last := m.conns[0].Remote
+	if !m.dstSeen[stripPort(last)] {
+		t.Errorf("a live remote %s was forgotten", last)
 	}
 }

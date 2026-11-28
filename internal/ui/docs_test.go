@@ -195,3 +195,18 @@ func TestREADMEConfigExamplesAreValid(t *testing.T) {
 		}
 	}
 }
+
+// The README says how the DIR column is worked out and the one thing that
+// fools it. The sentence is pinned to a probe test of the same behaviour.
+func TestREADMEStatesTheDirectionHeuristicAndItsLimit(t *testing.T) {
+	doc := strings.Join(strings.Fields(readme(t)), " ")
+	for _, want := range []string{
+		"an accepted socket carries its listener's port",
+		"an *outbound* connection deliberately bound to a listener's own port",
+		"is shown as `in`",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("the README no longer says %q about the DIR column", want)
+		}
+	}
+}

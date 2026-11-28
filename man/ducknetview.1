@@ -205,8 +205,12 @@ arguments, and
 .BR DNV_EVENT_DETAIL
 and
 .B DNV_EVENT_AT
-in its environment. It is executed directly, never through a shell, and
-is killed along with anything it started if it runs for more than ten seconds.
+in its environment. It is executed directly, never through a shell. When an
+alert that ran it recovers, the matching
+.B _cleared
+event runs it too, with
+.B DNV_EVENT_LEVEL=info .
+The hook is killed, with everything it started, after ten seconds.
 .TP
 .BI \-\-tab " name"
 Open on a particular tab: overview, interfaces, ports, processes, connections,
@@ -249,6 +253,10 @@ jump between matches.
 Switch the throughput columns between current rate and session total.
 .B U
 switches between bytes and bits per second.
+.TP
+.B D
+On the Connections tab, cycle the direction filter: all, inbound (peers that
+connected to a listener here) and outbound (connections this host opened).
 .TP
 .B z
 On the Connections tab, show connections that have closed.
@@ -411,6 +419,9 @@ Both metric modes export the host's state:
 .BR ducknetview_listeners ,
 .BR ducknetview_listeners_off_baseline " (\-1 when no baseline is saved, which is not the same as clean),"
 .BR ducknetview_connections ,
+.BR ducknetview_connections_by_direction ,
+.BR ducknetview_listener_clients ,
+.BR ducknetview_listener_source_connections ,
 .BR ducknetview_connection_retransmits_total ,
 .BR ducknetview_processes_with_sockets ,
 and on Linux

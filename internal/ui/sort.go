@@ -11,7 +11,7 @@ import (
 // `S`). The first entry of each is the default sort key.
 var (
 	// The config stores a sort column by index, so new keys go on the end.
-	portsSortCols = []string{"proto", "port", "pid", "process", "user", "unit", "queue"}
+	portsSortCols = []string{"proto", "port", "pid", "process", "user", "unit", "queue", "clients"}
 	procsSortCols = []string{"conns", "listen", "cpu", "mem", "rx", "tx", "pid", "name", "user", "unit"}
 	connsSortCols = []string{"pid", "proto", "state", "local", "remote", "process", "scope", "age", "rx", "tx", "rtt", "retrans", "owner"}
 	groupSortCols = []string{"conns", "host", "bytes"}
@@ -109,6 +109,10 @@ func cmpPorts(a, b probe.ListenPort, col string) int {
 			return -1
 		case ra > rb:
 			return 1
+		}
+	case "clients":
+		if c := cmpInt(a.Clients, b.Clients); c != 0 {
+			return c
 		}
 	}
 	if c := cmpStr(a.Local, b.Local); c != 0 {

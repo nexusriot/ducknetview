@@ -32,6 +32,7 @@ type config struct {
 	ProtoFilter     int  `json:"proto_filter"`
 	IPVerFilter     int  `json:"ipver_filter"`
 	ConnStateFilter int  `json:"conn_state_filter"`
+	ConnDirFilter   int  `json:"conn_dir_filter"`
 	PublicOnly      bool `json:"public_only"`
 	OnlyMine        bool `json:"only_mine"`
 	LastTab         int  `json:"last_tab"`
@@ -159,6 +160,7 @@ func (m *Model) applyConfig() {
 	m.protoFilter = clampInt(c.ProtoFilter, 0, 2)
 	m.ipVerFilter = clampInt(c.IPVerFilter, 0, 2)
 	m.connStateFilter = clampInt(c.ConnStateFilter, 0, 2)
+	m.connDirFilter = clampInt(c.ConnDirFilter, 0, 2)
 	m.publicOnly = c.PublicOnly
 	m.onlyMine = c.OnlyMine
 	m.activeTab = tab(clampInt(c.LastTab, 0, tabCount-1))
@@ -210,11 +212,16 @@ func (m *Model) applyConfig() {
 	m.baseline, m.baselineRaw, m.baselineAt = nil, nil, time.Time{}
 	if len(c.Baseline) > 0 {
 		set := make(map[string]bool, len(c.Baseline))
+		raw := make([]string, 0, len(c.Baseline))
 		for _, k := range c.Baseline {
-			set[k] = true
+			k = canonicalPortKey(k)
+			if !set[k] {
+				set[k] = true
+				raw = append(raw, k)
+			}
 		}
 		m.baseline = set
-		m.baselineRaw = c.Baseline
+		m.baselineRaw = raw
 		if t, err := time.Parse(time.RFC3339, c.BaselineAt); err == nil {
 			m.baselineAt = t
 		}
@@ -249,6 +256,7 @@ func (m Model) saveConfig() {
 		ProtoFilter:     m.protoFilter,
 		IPVerFilter:     m.ipVerFilter,
 		ConnStateFilter: m.connStateFilter,
+		ConnDirFilter:   m.connDirFilter,
 		PublicOnly:      m.publicOnly,
 		OnlyMine:        m.onlyMine,
 		LastTab:         int(m.activeTab),

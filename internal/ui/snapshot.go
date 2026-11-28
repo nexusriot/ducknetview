@@ -89,6 +89,11 @@ func decodeSnapshot(b []byte) (Snapshot, error) {
 	// — and everything in it ends up on this terminal, so it is cleaned on the
 	// way in rather than at each of the places that draw it.
 	sanitizeStrings(reflect.ValueOf(&s).Elem())
+	// Written before IPv6 was bracketed, or by an older remote: bring the
+	// addresses into today's form so --diff against a new snapshot does not
+	// report every IPv6 socket as gone and replaced.
+	probe.CanonicalAddrs(s.Ports, s.Connections)
+	probe.ClassifyDirections(s.Ports, s.Connections)
 	return s, nil
 }
 
