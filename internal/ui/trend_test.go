@@ -112,3 +112,27 @@ func TestTrendPanelNeedsHistory(t *testing.T) {
 		t.Errorf("trend panel does not state the peak:\n%s", txt)
 	}
 }
+
+// A point dated years ahead is the residue of a wrong clock and must not
+// outlive it; one a few minutes ahead (a clock that is slightly fast) stays.
+func TestTrendDropsPointsFromAWrongClock(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	var h trendHistory
+	for _, p := range []trendPoint{
+		{Minute: now.Add(-time.Hour).Unix() / 60},
+		{Minute: now.Unix() / 60},
+		{Minute: now.Add(10*time.Minute).Unix() / 60},
+		{Minute: now.AddDate(4, 0, 0).Unix() / 60},
+	} {
+		h.Points = append(h.Points, p)
+	}
+	h.trim(now)
+	if len(h.Points) != 3 {
+		t.Fatalf("%d points kept, want the 3 that are not from 2030: %+v", len(h.Points), h.Points)
+	}
+	for _, p := range h.Points {
+		if p.Minute > now.Add(trendFutureGrace).Unix()/60 {
+			t.Errorf("a point from the far future survived: %d", p.Minute)
+		}
+	}
+}

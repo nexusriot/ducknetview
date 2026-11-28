@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nexusriot/ducknetview/internal/probe"
@@ -105,6 +108,11 @@ const (
 // loadConfig reads the persisted config, reporting whether the defaults in
 // play are because there is nothing to load or because what is there could not
 // be used.
+// trimBOM drops a UTF-8 byte-order mark. Notepad and several other editors put
+// one at the start of every file they save, encoding/json rejects it, and the
+// result for a hand-edited config was the whole file silently ignored.
+func trimBOM(b []byte) []byte { return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")) }
+
 func loadConfig() (config, configState) {
 	p, err := configPath()
 	if err != nil {
@@ -118,7 +126,7 @@ func loadConfig() (config, configState) {
 		return config{}, configUnreadable
 	}
 	var c config
-	if json.Unmarshal(b, &c) != nil {
+	if json.Unmarshal(trimBOM(b), &c) != nil {
 		return config{}, configUnreadable
 	}
 	return c, configLoaded
@@ -235,6 +243,9 @@ func (m Model) saveConfig() {
 	// config we never managed to parse with this session's defaults, which
 	// silently deletes every hand-written setting in it.
 	if m.configUnsafe {
+		// Left alone on purpose, but for the whole session every change made
+		// here is dropped; saying so is better than letting it look saved.
+		noteSaveResult(errors.New("the config file could not be read, so it is left untouched"))
 		return
 	}
 	// A headless session has no keyboard, so nothing it holds is newer than
@@ -308,7 +319,35 @@ func (m Model) saveConfig() {
 	if err != nil {
 		return
 	}
-	_ = writeFileAtomic(p, b, 0o644)
+	noteSaveResult(writeFileAtomic(p, b, 0o644))
+}
+
+// settingsSaveFailure remembers that the last attempt to write the config
+// failed, so the footer can say so. The save runs on nearly every keypress from
+// a value receiver, which has nowhere to put a message; and an ignored error
+// meant a read-only or full config directory looked exactly like a working one
+// until the next launch came up with the old settings.
+var settingsSaveFailure struct {
+	sync.Mutex
+	msg string
+}
+
+// noteSaveResult records the outcome of a config write; success clears it.
+func noteSaveResult(err error) {
+	settingsSaveFailure.Lock()
+	defer settingsSaveFailure.Unlock()
+	if err == nil {
+		settingsSaveFailure.msg = ""
+		return
+	}
+	settingsSaveFailure.msg = "settings not saved: " + err.Error()
+}
+
+// saveFailureNotice is the footer text for a failed save, or "".
+func saveFailureNotice() string {
+	settingsSaveFailure.Lock()
+	defer settingsSaveFailure.Unlock()
+	return settingsSaveFailure.msg
 }
 
 // writeFileAtomic writes through a temporary file in the same directory and
@@ -317,6 +356,13 @@ func (m Model) saveConfig() {
 // truncated file — which the next run cannot parse, and which it then has to
 // refuse to touch.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	// A symlink at the path (home-manager, stow, a dotfiles repo) is how the
+	// file is managed. Renaming over it replaces the link with a regular file:
+	// the managed copy never sees the change and the manager later refuses to
+	// touch a file it no longer owns. Write to what it points at instead.
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

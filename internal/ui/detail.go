@@ -112,6 +112,12 @@ func (m Model) detailContent() (string, bool) {
 		if p.Proto == "tcp" {
 			kv("Clients", fmt.Sprintf("%d established (F lists them)", p.Clients))
 		}
+		if p.Sockets > 1 {
+			// Said plainly, because only one owner is named below: another
+			// process can bind the same port with SO_REUSEPORT and take a
+			// share of its connections.
+			kv("Shared", warnStyle.Render(fmt.Sprintf("%d listening sockets share this address (SO_REUSEPORT); only one owner is named here", p.Sockets)))
+		}
 		kv("PID", fmt.Sprintf("%d", p.PID))
 		kv("Process", p.Process)
 		writeProcDetail(&b, kv, p.PID)

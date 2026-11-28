@@ -171,3 +171,22 @@ func TestLoadASNDBRejectsWrongFormat(t *testing.T) {
 		t.Error("LoadASNDB accepted a missing file")
 	}
 }
+
+// The table is third-party data and the name is drawn on the Connections tab:
+// an AS name that carries an escape sequence must reach the screen as text.
+func TestASNNamesCannotDriveTheTerminal(t *testing.T) {
+	db, err := parseASNTable(strings.NewReader("1.2.3.4\t1.2.3.4\t64666\tZ\x1bZ\tEvil\x1b]0;PWN\x07\x1b[2JNet\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, ok := db.Lookup("1.2.3.4")
+	if !ok {
+		t.Fatal("the range was not loaded")
+	}
+	if strings.ContainsAny(info.Name+info.Country, "\x1b\x07") {
+		t.Errorf("control characters survived loading: %q / %q", info.Name, info.Country)
+	}
+	if !strings.Contains(info.Name, "Evil") || !strings.Contains(info.Name, "PWN") {
+		t.Errorf("the name should stay readable, just inert: %q", info.Name)
+	}
+}

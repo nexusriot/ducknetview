@@ -3,12 +3,16 @@ package ui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/nexusriot/ducknetview/internal/probe"
 )
 
 // `--from file` is frozen by design: a file has no next sample. But the trick
@@ -25,7 +29,7 @@ const remotePrefix = "ssh://"
 
 // remoteTimeout bounds one remote fetch. A hung ssh must not wedge the session,
 // and must not leave a second one starting behind it.
-const remoteTimeout = 20 * time.Second
+var remoteTimeout = 20 * time.Second
 
 // remoteSnapshotMsg carries one fetch from the remote host.
 type remoteSnapshotMsg struct {
@@ -78,6 +82,54 @@ func (m Model) WithRemote(target string) (Model, error) {
 // remoteLive reports whether this session polls a remote host.
 func (m Model) remoteLive() bool { return len(m.remoteArgv) > 0 }
 
+// remoteMaxReply bounds what one fetch may return. A snapshot is about 400
+// bytes per connection, so 64 MiB is well over a hundred thousand of them; a
+// remote that sends more is broken or hostile, and the TUI would otherwise hold
+// seven or eight times the reply in memory while it decodes it.
+var remoteMaxReply int64 = 64 << 20
+
+// errReplyTooLarge ends a fetch whose reply passed remoteMaxReply.
+var errReplyTooLarge = errors.New("the reply is too large")
+
+// limitedBuffer collects a command's output up to a limit, then stops the
+// command rather than letting it keep writing.
+type limitedBuffer struct {
+	buf    bytes.Buffer
+	max    int64
+	cancel context.CancelFunc
+	over   bool // the limit was passed; the command was stopped
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if int64(b.buf.Len()+len(p)) > b.max {
+		b.over = true
+		b.cancel()
+		return 0, errReplyTooLarge
+	}
+	return b.buf.Write(p)
+}
+
+// remoteProcs are the fetches in flight. A fetch that is still running when the
+// TUI quits would otherwise be left behind: nothing is left to enforce its
+// timeout, so a hung ssh could outlive the program for as long as the TCP
+// connection does.
+var remoteProcs = struct {
+	sync.Mutex
+	cmds map[*exec.Cmd]struct{}
+}{cmds: map[*exec.Cmd]struct{}{}}
+
+// CancelRemoteFetches kills every remote fetch still running. The caller is
+// about to exit, so it does not wait for them.
+func CancelRemoteFetches() {
+	remoteProcs.Lock()
+	defer remoteProcs.Unlock()
+	for c := range remoteProcs.cmds {
+		if c.Process != nil {
+			_ = c.Process.Kill()
+		}
+	}
+}
+
 // fetchRemoteCmd runs one remote snapshot. Failures are carried in the message
 // rather than ending the session: a dropped link should show as a stale view
 // with an error, not as an exit.
@@ -87,26 +139,70 @@ func fetchRemoteCmd(argv []string) tea.Cmd {
 		defer cancel()
 
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
+		stdout := &limitedBuffer{max: remoteMaxReply, cancel: cancel}
+		var stderr bytes.Buffer
+		cmd.Stdout = stdout
 		cmd.Stderr = &stderr
 
-		if err := cmd.Run(); err != nil {
-			detail := strings.TrimSpace(stderr.String())
-			if detail != "" {
+		if err := cmd.Start(); err != nil {
+			return remoteSnapshotMsg{err: err}
+		}
+		remoteProcs.Lock()
+		remoteProcs.cmds[cmd] = struct{}{}
+		remoteProcs.Unlock()
+		err := cmd.Wait()
+		remoteProcs.Lock()
+		delete(remoteProcs.cmds, cmd)
+		remoteProcs.Unlock()
+
+		switch {
+		case stdout.over:
+			return remoteSnapshotMsg{err: fmt.Errorf("the reply is larger than %d MiB, so it was refused", remoteMaxReply>>20)}
+		case ctx.Err() == context.DeadlineExceeded:
+			return remoteSnapshotMsg{err: fmt.Errorf("no reply within %s", remoteTimeout)}
+		case err != nil:
+			// What the remote wrote to stderr is chosen by the remote: it is
+			// shown, but never trusted with the terminal.
+			if detail := strings.TrimSpace(stderr.String()); detail != "" {
 				// ssh's own diagnostics are the useful part ("Permission
 				// denied", "command not found"), not the exit status.
-				return remoteSnapshotMsg{err: fmt.Errorf("%s", firstLine(detail))}
+				return remoteSnapshotMsg{err: errors.New(probe.SafeText(firstLine(detail)))}
 			}
 			return remoteSnapshotMsg{err: err}
 		}
 
-		snap, err := decodeSnapshot(stdout.Bytes())
-		if err != nil {
-			return remoteSnapshotMsg{err: err}
+		out := trimRemoteNoise(stdout.buf.Bytes())
+		snap, derr := decodeSnapshot(out)
+		if derr != nil {
+			return remoteSnapshotMsg{err: fmt.Errorf("%w (the reply begins %q)", derr, remoteSnippet(stdout.buf.Bytes()))}
 		}
 		return remoteSnapshotMsg{snap: snap}
 	}
+}
+
+// trimRemoteNoise drops what a remote shell prints before the command's own
+// output: a login banner, a MOTD, an echo in a startup file. ssh carries all of
+// it on the same stream as the JSON, and the snapshot is recognised by the line
+// on which it starts.
+func trimRemoteNoise(b []byte) []byte {
+	if t := bytes.TrimLeft(b, " \t\r\n"); len(t) > 0 && t[0] == '{' {
+		return t
+	}
+	if i := bytes.Index(b, []byte("\n{\n")); i >= 0 {
+		return b[i+1:]
+	}
+	return b
+}
+
+// remoteSnippet is the start of a reply that was not a snapshot, enough to say
+// what it was ("Welcome to…", "bash: ducknetview: command not found") without
+// putting someone else's bytes on the status line unescaped.
+func remoteSnippet(b []byte) string {
+	b = bytes.TrimSpace(b)
+	if len(b) > 48 {
+		b = b[:48]
+	}
+	return probe.SafeText(string(b))
 }
 
 // firstLine keeps an error message to one line, since it lands on the status

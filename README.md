@@ -58,6 +58,7 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
     - **Service name** column (well-known ports, e.g. `443 → https`, from `/etc/services` with a built-in fallback)
     - **USER** column showing each listener's owning user, and a **UNIT** column with the owning process's systemd service or scope (`nginx.service`, `session-2.scope`) that appears when any listener has one
     - **QUEUE column** — a TCP listener's accept queue as `waiting/backlog` (Linux, from the same `sock_diag` dump as the throughput counters), amber from half full and red near the limit. A full queue is a service that is not calling `accept()` fast enough: the handshakes are done and the connections are dropped before the application ever sees them. The detail overlay shows the fill as a percentage; the column does not exist where the kernel cannot report it
+    - **Shared addresses** — several listening sockets on one address (`SO_REUSEPORT`, as nginx and many proxies use) come back from the socket enumeration as a single row, so only one owner can be named. The detail overlay says how many sockets share the address, and `--json` carries the count as `Sockets`; another process can bind a service's port this way and take a share of its connections, which a single row would otherwise hide
     - **Baseline** — press `b` to record the current listeners as the expected set; anything outside it is flagged in red on the protocol cell, counted in the header and on the Overview, and reported by `--check-baseline`. `a` accepts just the highlighted listener into the baseline (and takes it back out), which is what you want when one new service is fine but the rest of the diff is not; `B` clears the baseline
     - **CLIENTS column** — how many established connections each TCP listener is serving right now, which separates the service everyone uses from the one nobody does. Several sockets on one address (SO_REUSEPORT, a master and its workers) each show the shared count
     - **Top sources** in a TCP listener's detail overlay: who is connected to it, busiest first, with connections in any state and how many are established, plus the /24 (IPv4) or /64 (IPv6) subnets that gather several addresses — how a scan rotating through a block shows up. The totals agree with CLIENTS
@@ -138,7 +139,7 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
     - `ducknetview --top 10` prints the busiest processes and hosts and exits
     - `ducknetview --usage 7` prints the recorded daily traffic totals (`--usage-all` for everything kept)
     - `ducknetview --version` prints the version
-    - Every mode exits **2** on a usage error (an unknown `--tab` or `--view`, a stray argument, `--daemon` with `--from`) or when the host cannot be read
+    - Every mode exits **2** on a usage error (an unknown `--tab` or `--view`, a stray argument, `--daemon` with `--from`) or when the host cannot be read, or when the result cannot be written to standard output (a full disk)
 
 - **Refresh control**
     - `space` pauses / resumes auto-refresh (a `⏸ PAUSED` marker shows in the header)
@@ -146,7 +147,7 @@ The focus is a clean, usable terminal UI even on hosts with many interfaces (Doc
     - `R` refreshes everything immediately
 
 - **Daily usage history**
-    - Traffic is merged into `usage.json` every five minutes and on exit, booked against the day it was flushed on — so a long-running daemon spreads its traffic over the right days, and a crash loses at most five minutes of it. Per day, keeping 40 days and the 50 biggest processes and hosts per day — enough to answer "where did this month's data go" without keeping a database
+    - Traffic is merged into `usage.json` every five minutes and on exit, booked against the day it was flushed on — so a long-running daemon spreads its traffic over the right days, and a crash loses at most five minutes of it. Per day, keeping 40 days and the 50 biggest processes and hosts per day — enough to answer "where did this month's data go" without keeping a database. Days dated more than two days past the day being booked — what a clock set years ahead leaves behind — are dropped on the next write rather than crowding out real ones
 
 - **Search**
     - On the Processes tab the search covers the **command line** as well as the name, which is the only thing separating forty rows called `python3` from each other. It is never written to a snapshot, a CSV or the event log: a command line can carry a password, and a `--json` snapshot gets piped around
@@ -382,6 +383,20 @@ arguments, plus `DNV_EVENT_*` environment variables):
 ./ducknetview --on-alert /usr/local/bin/notify-ops
 ```
 
+### Make targets
+
+| Target | What it does |
+|--------|--------------|
+| `make` / `make all` | the same as `make build` |
+| `make build` | builds `./ducknetview` |
+| `make run` | builds, then runs it |
+| `make install` / `make uninstall` | install or remove the binary, man page and both completions under `PREFIX` (default `/usr/local`, honouring `DESTDIR`) |
+| `make fmt` / `make vet` / `make tidy` | `go fmt`, `go vet`, `go mod tidy` |
+| `make test` / `make cover` / `make e2e` / `make e2e-clean` | the unit tests, the same with a coverage summary, the end-to-end suite, and removing its Docker image |
+| `make deb` / `make deb-arm64` | the Debian packages (see below) |
+| `make build-riscv64` / `make dist-riscv64` | the static `linux/riscv64` binary and its tarball |
+| `make clean` | removes the binary, `coverage.out` and `build/` |
+
 ### Tests
 
 ```bash
@@ -579,7 +594,7 @@ per-minute throughput peaks lives in `trend.json`, which is what the Overview's
 same thing at `/metrics`. From a running session (the TUI or `--daemon`) the
 scrape is answered from what that session already knows, which makes it
 sub-millisecond and adds the series marked **live** below. A standalone
-`--metrics` run samples the host instead and emits only the host series.
+`--metrics` run samples the host instead and emits only the host series. A scrape is reused for five seconds, so scraping more often than that returns the same numbers.
 
 | Series | Type | Labels | Meaning |
 |--------|------|--------|---------|
@@ -659,8 +674,8 @@ hook or an alert rule matches on.
 Only alert-level events run `--on-alert`, and only they count toward the tab
 badge and `ducknetview_alerts_total`. The `_cleared` kinds are deliberately
 info-level: they are what a pager needs to resolve an incident, not a new one.
-So the one exception is that a `_cleared` event also runs `--on-alert` when the
-breach it ends ran it, with `DNV_EVENT_LEVEL=info` to tell the two apart.
+The one exception: a `_cleared` event also runs `--on-alert` when the breach it
+ends ran it, with `DNV_EVENT_LEVEL=info` to tell the two apart.
 `fanout` and `conn_growth` have no `_cleared` counterpart — a burst is a moment
 rather than a state, and no single poll can know that a scan has stopped.
 
@@ -695,6 +710,13 @@ completions/       - bash and zsh completions
 resources/         - screenshots
 DEBIAN/            - control files for the .deb package
 packaging/         - the systemd unit shipped with the .deb
+Makefile           - the targets above
+build-deb.sh       - builds a .deb (build-deb-arm64.sh is the arm64 shorthand)
+go.mod, go.sum     - the module and its checksums
+LICENSE            - MIT
+.gitignore         - what the build, the tests and the tool itself write into the tree
+.dockerignore      - the same, for the e2e image's `COPY . .`
+README.md          - this file
 CHANGELOG.md       - what changed in each release
 ROADMAP.md         - the feature backlog, in priority tiers
 ```
@@ -711,14 +733,16 @@ ROADMAP.md         - the feature backlog, in priority tiers
 - The **baseline** is stored in that same file as a `"baseline"` array of `"proto|bind_address"` entries (IPv6 bracketed, `tcp|[::]:22`; entries saved by older versions as `tcp|:::22` are still read) plus a `"baseline_at"` timestamp. Listeners inside other network namespaces are not part of it. UDP sockets on ephemeral ports are deliberately excluded: UDP has no LISTEN state, so every outbound DNS query would otherwise register as a new listener and leave the baseline permanently dirty. They are still shown in the Ports table, and `--check-baseline` reports how many listeners it actually compared rather than how many exist.
 - The **watchlist** is a `"watchlist"` array in that config file: each entry is a CIDR (`45.9.0.0/16`), a bare IP (`8.8.8.8`), or a regular expression tested against the remote IP *and* its resolved hostname (`amazonaws|\.ru$`). Matching connections are highlighted and logged as events. `w` on the Connections tab adds and removes the highlighted remote; hand-editing is only needed for CIDRs and regexes.
 - `e` exports the active tab to `ducknetview_<tab>_<timestamp>.csv` in the current working directory.
-- **Names are escaped, not trusted.** A process name, command line, user, unit or reverse-DNS name is chosen by someone else, and a terminal obeys what it is sent, so control characters, invalid UTF-8 and bidirectional overrides are shown in their escaped spelling (`\x1b`, `\n`) in the TUI, `--once`, `--json`, the CSV export and the metrics labels. A snapshot loaded with `--from`, or fetched over `ssh://`, is cleaned the same way on the way in, so a hostile remote host cannot drive your terminal either. The daemon's stdout log escapes them the same way, and a CSV cell a spreadsheet would read as a formula (one starting with `=`, `+`, `-` or `@`) is prefixed with an apostrophe.
+- **Names are escaped, not trusted.** A process name, command line, user, unit, interface name, route or neighbour interface, AS name from an `asn_database`, or reverse-DNS name is chosen by someone else (or by a third party's data), and a terminal obeys what it is sent, so control characters, invalid UTF-8 and bidirectional overrides are shown in their escaped spelling (`\x1b`, `\n`) in the TUI, `--once`, `--json`, the CSV export and the metrics labels. A snapshot loaded with `--from`, or fetched over `ssh://`, is cleaned the same way on the way in, so a hostile remote host cannot drive your terminal either. The daemon's stdout log escapes them the same way, and a CSV cell a spreadsheet would read as a formula (one starting with `=`, `+`, `-` or `@`) is prefixed with an apostrophe.
+- **A config that cannot be saved says so.** The footer reads `settings not saved: …` when the config directory is read-only or full, and when the file itself could not be read (it is then left untouched for the whole session, never overwritten). A config that is a symlink — home-manager, stow, a dotfiles repo — is written through to what it points at, so the link survives. A UTF-8 byte-order mark at the start of a hand-edited config, baseline or snapshot is accepted. A daemon reports a usage history it cannot write once, on stderr.
+- A result that cannot be written to standard output (`> snapshot.json` on a full disk) ends the run with the reason and exit status `2`, rather than leaving a truncated file and exiting `0`.
 - Service names come from `/etc/services` when readable, with a small built-in fallback for common ports.
 - **Throughput** is read from the kernel's per-socket counters (`tcpi_bytes_acked` / `tcpi_bytes_received`) over netlink `sock_diag`, the same source as `ss -ti`, and turned into a rate by diffing consecutive polls. This is Linux-only and TCP-only: UDP has no equivalent accounting, and neither do other platforms, where the RX/TX columns are hidden rather than shown empty. No elevated privileges are needed for the host's own sockets — the kernel reports other users' sockets to unprivileged callers, exactly as `ss` does; sockets inside other network namespaces (containers) need root. Rates appear one poll after a connection is first seen, since a rate needs two samples.
 - **CPU%** is sampled between polls rather than averaged over the process lifetime, so a process that has just started working shows it. It can exceed 100% on multi-core hosts. The very first sighting of a PID falls back to the lifetime average, because one sample can't make a rate.
 - <a id="network-namespaces"></a>**Network namespaces.** `/proc/net/*` only shows ducknetview's own namespace, so containers on bridge networks were invisible. Each poll groups processes by `/proc/<pid>/ns/net` and reads every other namespace's socket tables through one member's `/proc/<pid>/net/{tcp,tcp6,udp,udp6}`, attributing sockets to that namespace's processes by their `/proc/<pid>/fd`. Unprivileged, other users' namespace links are unreadable, so root-owned containers stay invisible; byte counters inside a namespace need `setns` and therefore root, so without it those rows show no throughput. Either is recorded once per session as a `netns_limited` event. A container listener counts as published when a `docker-proxy` forwards to it (matched by container address and port); with `userland-proxy: false` Docker publishes through iptables alone, and those listeners stay classed `netns`. At most 32 namespaces are scanned per poll. Container listeners are not baselined — the publishing host port is.
 - **Container ids** are read from `/proc/<pid>/cgroup` and shortened to 12 characters. Names are not resolved: that would mean talking to each runtime's API.
 - **Systemd units** come from the same read: the innermost `.service` or `.scope` on the cgroup path, preferring the unified (v2) hierarchy, then cgroup v1's `name=systemd` one. Slices are skipped (they group units; nobody starts one), and so is a container runtime's own scope, which the CONTAINER column already covers.
-- Reverse DNS lookups have a 1.5 s timeout and are cached per session.
+- Reverse DNS lookups have a 1.5 s timeout and are cached per session. They go out in batches of 64 with 8 in flight, and the table is redrawn once per batch rather than once per reply, so a host with thousands of peers does not freeze the TUI while they resolve.
 - External IP fetch uses a fresh HTTP transport each time (avoids stale keep-alive sockets after VPN / route changes).
 - Copy-to-clipboard (`y`) uses `atotto/clipboard`. On Linux this shells out to `xclip`/`xsel` (X11) or `wl-copy` (Wayland) — install one of them, otherwise the copy fails with a status message.
 - **Session totals** are accumulated from the per-poll deltas, so they cover what happened while the tool was watching — not the whole life of a socket that predates it. The per-host and per-process tables are capped at 2048 entries, evicting the quietest first.
@@ -726,7 +750,7 @@ ROADMAP.md         - the feature backlog, in priority tiers
 - The **event log** records *changes*, so the first poll after startup establishes a baseline rather than reporting every existing listener and interface as new — except that listeners outside a saved listener baseline are reported once, as `baseline_drift`. It keeps its last 500 entries in memory; use `--log-events` for anything that needs to outlive the session. That file is rotated at 8 MiB, keeping one previous generation as `.1`. If something else renames or removes it — `logrotate`, say — the path is opened again within a second, so a rotated log does not swallow the events that follow.
 - **Latency probes** measure a TCP handshake, counting a refused connection as a valid timing (the RST travelled the same path a SYN-ACK would have). Only the default gateways are probed by default (one per address family), so nothing leaves the LAN unless `latency_targets` says so. A `--json` snapshot carries one such probe, measured while the sampler is already waiting out its second, so it costs no extra time.
 - **`--daemon`** runs the same model under Bubble Tea with no renderer and no input attached, so there is one implementation of the polling, the rates and the rules rather than two. It takes the ordinary exit path on `SIGINT`/`SIGTERM`, which is what writes the day's usage totals — a hard stop would lose them.
-- **`--from ssh://host`** executes `ssh -o BatchMode=yes HOST ducknetview --json` directly, never through a shell, and the arguments are a fixed template rather than anything taken from the target, so a host name cannot smuggle in options. One fetch is bounded at 20 seconds and a second is never started behind a slow one. `BatchMode` means it will not sit waiting for a password; set up a key or an agent first.
+- **`--from ssh://host`** executes `ssh -o BatchMode=yes HOST ducknetview --json` directly, never through a shell, and the arguments are a fixed template rather than anything taken from the target, so a host name cannot smuggle in options. One fetch is bounded at 20 seconds (and says so: "no reply within 20s") and a second is never started behind a slow one. A reply larger than 64 MiB is refused rather than held in memory. A login banner or MOTD printed before the JSON is skipped, and a reply that is not a snapshot at all says what it began with (`bash: ducknetview: command not found`); whatever the remote writes, including on stderr, is escaped before it is shown. Quitting — or a hangup — kills a fetch that is still running, so a hung `ssh` does not outlive the TUI. `BatchMode` means it will not sit waiting for a password; set up a key or an agent first.
 - **The 24-hour trend** records the *peak* of each minute rather than the mean: a ten-second burst averaged over sixty seconds looks like nothing. Gaps render as gaps rather than being compressed away, so a restart does not silently rewrite the time axis. A snapshot or a remote session never writes to it — those are another machine's numbers.
 - **The process tree** uses each process's parent as reported by `/proc`. A process whose parent holds no sockets (so is not in the table) is shown as a root rather than hidden, and a cycle — `/proc` has been known to report odd parentage in namespaces — is broken rather than followed. `A` and `T` are exclusive: folding by name has already discarded the relationships the tree is drawn from.
 - **Routes, resolvers and radio state** come from `/proc` and `/etc/resolv.conf`, so they are Linux-only. The **neighbour table** is an `rtnetlink` dump, which is the only place the kernel keeps IPv6 neighbours at all; it falls back to `/proc/net/arp` (IPv4 only) where that is unavailable. MAC vendors come from a small built-in list, not the full IEEE registry.

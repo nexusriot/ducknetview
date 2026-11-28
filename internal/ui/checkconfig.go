@@ -125,6 +125,7 @@ func checkConfig(deep bool) ConfigReport {
 		return r
 	}
 	r.Exists = true
+	b = trimBOM(b) // the same tolerance the loader has, or the check would fail what loads
 
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -381,7 +382,7 @@ func FormatConfigReport(r ConfigReport) string {
 	switch {
 	case r.Path == "":
 		b.WriteString("config: path unknown\n")
-	case !r.Exists:
+	case !r.Exists && !r.Fatal:
 		fmt.Fprintf(&b, "%s\n  no config file yet — every setting is at its default\n", r.Path)
 		return b.String()
 	default:

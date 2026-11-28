@@ -35,6 +35,13 @@ type ListenPort struct {
 	AcceptQueue uint32
 	Backlog     uint32
 
+	// Sockets is how many listening sockets the kernel reports on this
+	// address when it is more than one: an SO_REUSEPORT group, whose members
+	// may belong to different processes. The socket enumeration returns one
+	// row for the group, so only one owner is named; this is the count that
+	// says there are others. Zero means one.
+	Sockets int `json:",omitempty"`
+
 	// Clients is the number of established inbound connections this TCP
 	// listener is serving (see ClassifyDirections).
 	Clients int `json:",omitempty"`

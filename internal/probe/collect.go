@@ -297,6 +297,9 @@ func attachListenStats(ports []ListenPort, stats map[string]SockStat) {
 		if st, ok := stats[ListenKey(ports[i].Local)]; ok {
 			ports[i].AcceptQueue = st.RecvQ
 			ports[i].Backlog = st.SendQ
+			if st.Sockets > 1 {
+				ports[i].Sockets = int(st.Sockets)
+			}
 		}
 	}
 }

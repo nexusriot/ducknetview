@@ -125,3 +125,26 @@ func TestCollectIgnoresUnixSockets(t *testing.T) {
 	}
 	t.Skip("own process not attributed (no /proc/self/fd access?)")
 }
+
+// Only a shared address carries a count: the common case stays out of the
+// snapshot entirely.
+func TestAttachListenStatsRecordsSharedAddresses(t *testing.T) {
+	ports := []ListenPort{
+		{Proto: "tcp", Local: "0.0.0.0:80"},
+		{Proto: "tcp", Local: "0.0.0.0:22"},
+		{Proto: "udp", Local: "0.0.0.0:53"},
+	}
+	attachListenStats(ports, map[string]SockStat{
+		ListenKey("0.0.0.0:80"): {RecvQ: 1, SendQ: 128, Sockets: 4},
+		ListenKey("0.0.0.0:22"): {RecvQ: 0, SendQ: 128, Sockets: 1},
+	})
+	if ports[0].Sockets != 4 {
+		t.Errorf("a four-socket group is recorded as %d", ports[0].Sockets)
+	}
+	if ports[1].Sockets != 0 {
+		t.Errorf("a single listener is recorded as %d, want 0 (omitted)", ports[1].Sockets)
+	}
+	if ports[2].Sockets != 0 {
+		t.Errorf("UDP has no listener group, got %d", ports[2].Sockets)
+	}
+}

@@ -140,7 +140,7 @@ func readRoutes4(path string) ([]Route, error) {
 			continue
 		}
 
-		r := Route{Iface: fields[0]}
+		r := Route{Iface: SafeText(fields[0])}
 		ones, _ := net.IPMask(mask.To4()).Size()
 		if dest.Equal(net.IPv4zero) && ones == 0 {
 			r.Destination = "default"
@@ -205,7 +205,7 @@ func readRoutes6(path string) ([]Route, error) {
 			continue
 		}
 
-		r := Route{IPv6: true, Iface: fields[len(fields)-1]}
+		r := Route{IPv6: true, Iface: SafeText(fields[len(fields)-1])}
 		if dest.Equal(net.IPv6unspecified) && prefix == 0 {
 			r.Destination = "default"
 		} else {
@@ -265,7 +265,7 @@ func readNeighbours(path string) ([]Neighbour, error) {
 		n := Neighbour{
 			IP:     fields[0],
 			MAC:    fields[3],
-			Iface:  fields[5],
+			Iface:  SafeText(fields[5]),
 			Vendor: MACVendor(fields[3]),
 		}
 		// Flags 0x0 means the kernel has an entry but no confirmed mapping.

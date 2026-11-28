@@ -32,6 +32,8 @@ the container. The one thing it needs is a working Docker.
 | `--daemon` | Polling, event detection, the alert rules and their recovery, the hook, `SIGHUP` reload and a clean `SIGTERM` only happen in a long-running process |
 | `--metrics-listen` | The exporter is answered from the live session's own state, over HTTP |
 | The TUI | Bubble Tea takes the terminal into raw mode and reads keys from it, so the suite drives it on a real pseudo-terminal (`pty_linux.go`, a dozen ioctls rather than a dependency) |
+| Output that cannot be written | Every non-interactive mode run with stdout on `/dev/full` has to say so and exit non-zero, not leave a truncated file and exit 0 |
+| Listeners sharing an address | Two sockets bound with `SO_REUSEPORT` come back from the socket enumeration as one row; the snapshot has to say there are more |
 | Persistence | A view saved by pressing keys in the TUI has to be in the config file afterwards, and `--view` has to open into it |
 
 ## Layout
@@ -45,6 +47,8 @@ cli_test.go      the non-interactive modes
 daemon_test.go   the daemon, the exporter, the event log and the alert hook
 tui_test.go      the TUI, driven on a pty
 netns_test.go    sockets in another network namespace (a container, minus the runtime)
+ipv6_test.go     bracketed IPv6 endpoints, inbound and outbound classification, listener sources
+entrypoint.sh    what runs inside the container: the suite, then the binary's own coverage
 pty_linux.go     the pseudo-terminal itself
 ```
 

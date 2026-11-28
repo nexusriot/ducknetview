@@ -19,6 +19,8 @@ const (
 	trendResolution = time.Minute
 	// trendWindow is how much history is kept.
 	trendWindow = 24 * time.Hour
+	// trendFutureGrace is how far ahead of the clock a point may be dated.
+	trendFutureGrace = 2 * time.Hour
 	// trendBuckets is the resulting ring size.
 	trendBuckets = int(trendWindow / trendResolution)
 	// trendFlushEvery is how often the file is rewritten. Writing every minute
@@ -70,9 +72,13 @@ func loadTrend() trendHistory {
 // trim drops points outside the window and keeps the ring ordered.
 func (h *trendHistory) trim(now time.Time) {
 	cutoff := now.Add(-trendWindow).Unix() / 60
+	// Points dated well after now are what a clock that was set ahead and then
+	// corrected leaves behind; they would otherwise outlive the window by
+	// years. A little slack covers a clock that is merely fast.
+	latest := now.Add(trendFutureGrace).Unix() / 60
 	kept := h.Points[:0]
 	for _, p := range h.Points {
-		if p.Minute >= cutoff {
+		if p.Minute >= cutoff && p.Minute <= latest {
 			kept = append(kept, p)
 		}
 	}

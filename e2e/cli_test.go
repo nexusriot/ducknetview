@@ -3,14 +3,20 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/nexusriot/ducknetview/internal/probe"
 )
@@ -510,5 +516,101 @@ func TestUsageAndVersion(t *testing.T) {
 	r = run(t, cfg, "--version")
 	if r.code != 0 || !strings.HasPrefix(r.stdout, "ducknetview ") {
 		t.Errorf("--version: exit %d %q", r.code, r.stdout)
+	}
+}
+
+// Two listening sockets on one address (SO_REUSEPORT) come back from the
+// socket enumeration as one row, so the snapshot has to say there are two.
+// A second process doing this to a service's port would otherwise be invisible.
+func TestSharedListenerAddressIsCounted(t *testing.T) {
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+	first, err := lc.Listen(context.Background(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	port := portOf(first)
+	var extra []net.Listener
+	for i := 0; i < 2; i++ {
+		l, err := lc.Listen(context.Background(), "tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra = append(extra, l)
+		t.Cleanup(func() { _ = l.Close() })
+	}
+	_ = extra
+
+	snap := snapshot(t, configDir(t))
+	var rows, sockets int
+	for _, p := range snap.Ports {
+		if p.Proto == "tcp" && strings.HasSuffix(p.Local, fmt.Sprintf(":%d", port)) {
+			rows++
+			sockets = p.Sockets
+		}
+	}
+	if rows == 0 {
+		t.Fatalf("the shared listener is missing from the snapshot")
+	}
+	if sockets != 3 {
+		t.Errorf("three sockets share 127.0.0.1:%d and the snapshot says %d (rows: %d)", port, sockets, rows)
+	}
+}
+
+// A result that could not be written must not look like one that was. With the
+// output going to a full disk (/dev/full), every mode used to exit 0 and say
+// nothing, so `ducknetview --json > snapshot.json` left a truncated file that a
+// script would go on to diff or archive.
+func TestEveryModeFailsWhenItsOutputCannotBeWritten(t *testing.T) {
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skipf("no /dev/full here: %v", err)
+	}
+	defer full.Close()
+
+	// The fixture's listeners give the baseline something in it; an empty
+	// baseline is refused before anything is printed.
+	newFixture(t)
+	cfg := configDir(t)
+	snap := filepath.Join(t.TempDir(), "snap.json")
+	writeFile(t, snap, run(t, cfg, "--json").stdout)
+	base := filepath.Join(t.TempDir(), "base.json")
+	if r := run(t, cfg, "--save-baseline", base); r.code != 0 {
+		t.Fatalf("--save-baseline: %s", r.out())
+	}
+
+	for _, args := range [][]string{
+		{"--version"}, {"--once"}, {"--json"}, {"--metrics"}, {"--top", "1"},
+		{"--usage", "1"}, {"--check-config"}, {"--check-baseline", "--baseline", base}, {"--diff", snap, snap},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		cmd := exec.CommandContext(ctx, binPath, args...)
+		cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+cfg)
+		cmd.Stdout = full
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		cancel()
+
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !strings.Contains(stderr.String(), "writing output") {
+			t.Errorf("%v: exit %d, and the failed write was not reported (stderr %q)", args, code, stderr.String())
+		}
+		if code == 0 {
+			t.Errorf("%v exited 0 although its output could not be written", args)
+		}
 	}
 }

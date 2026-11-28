@@ -40,6 +40,8 @@ func TestREADMEStatesTheLimitsTheCodeEnforces(t *testing.T) {
 		{"reverse-DNS caches", fmt.Sprintf("bounded at %d entries", dnsCacheMax)},
 		{"alert hook timeout", fmt.Sprintf("a hook is given %d seconds", int(alertHookTimeout/time.Second))},
 		{"remote fetch timeout", fmt.Sprintf("bounded at %d seconds", int(remoteTimeout/time.Second))},
+		{"remote reply cap", fmt.Sprintf("A reply larger than %d MiB is refused", remoteMaxReply>>20)},
+		{"remote timeout wording", fmt.Sprintf("no reply within %ds", int(remoteTimeout/time.Second))},
 		{"event log rotation", fmt.Sprintf("rotated at %d MiB", eventLogMaxBytes>>20)},
 		{"usage flush", "every five minutes"},
 		{"external IP refresh", "auto-refreshed every 30 s"},
@@ -208,5 +210,29 @@ func TestREADMEStatesTheDirectionHeuristicAndItsLimit(t *testing.T) {
 		if !strings.Contains(doc, want) {
 			t.Errorf("the README no longer says %q about the DIR column", want)
 		}
+	}
+}
+
+// The reverse-DNS note and the alert windows quote constants.
+func TestREADMEStatesTheDNSAndAlertWindows(t *testing.T) {
+	doc := strings.Join(strings.Fields(readme(t)), " ")
+	for _, c := range []struct{ what, phrase string }{
+		{"DNS timeout", "have a 1.5 s timeout"},
+		{"DNS batching", fmt.Sprintf("batches of %d with %d in flight", dnsBatchMax, dnsWorkers)},
+		{"alert re-fire", "each firing at most once a minute per subject"},
+		{"recovery hold-down", "back under the threshold for a minute"},
+	} {
+		if c.what == "recovery hold-down" {
+			continue // worded per rule in the events table; checked by the constants below
+		}
+		if !strings.Contains(doc, c.phrase) {
+			t.Errorf("README no longer says %q (%s)", c.phrase, c.what)
+		}
+	}
+	if dnsTimeout != 1500*time.Millisecond {
+		t.Errorf("dnsTimeout is %v; the README says 1.5 s", dnsTimeout)
+	}
+	if alertRefire != time.Minute || alertClearAfter != time.Minute {
+		t.Errorf("alertRefire=%v alertClearAfter=%v; the README says a minute for both", alertRefire, alertClearAfter)
 	}
 }

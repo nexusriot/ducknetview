@@ -11,6 +11,11 @@ coverage.out
 ducknetview
 cmd/ducknetview/ducknetview
 ducknetview_*.csv
+*.jsonl
+*.jsonl.1
+*.prom
+*.orig
+*.rej
 *.prof
 *.test
 *.exe

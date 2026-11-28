@@ -442,3 +442,145 @@ func TestHasViewMatchesTheWayViewDoes(t *testing.T) {
 		t.Error("a config that cannot be read has no views")
 	}
 }
+
+// Notepad and other editors begin a saved file with a UTF-8 byte-order mark,
+// which encoding/json rejects: a hand-edited config would be ignored whole, and
+// without a word to the person who could not see the mark. The loader, the
+// checker, baseline files and snapshots all accept it.
+func TestByteOrderMarkIsAccepted(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeRawConfig(t, bom+`{"hide_noise": true, "refresh_ms": 3000, "watchlist": ["8.8.8.8"]}`)
+	c, state := loadConfig()
+	if state != configLoaded || !c.HideNoise || c.RefreshMs != 3000 || len(c.Watchlist) != 1 {
+		t.Errorf("a config with a BOM was not applied: state=%v config=%+v", state, c)
+	}
+	if r := CheckConfigFast(); !r.OK() || len(problemStrings(r)) != 0 {
+		t.Errorf("the checker rejects a file the loader accepts: %v", problemStrings(r))
+	}
+
+	dir := t.TempDir()
+	bl := dir + "/base.json"
+	if err := os.WriteFile(bl, []byte(bom+`{"saved_at":"2026-01-01T00:00:00Z","host":"h","listeners":["tcp|0.0.0.0:22"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BaselineCheckFile(bl, nil); err != nil {
+		t.Errorf("a baseline file with a BOM: %v", err)
+	}
+
+	if _, err := decodeSnapshot([]byte(bom + `{"hostname":"h","interfaces":[],"ports":[],"connections":[],"processes":[]}`)); err != nil {
+		t.Errorf("a snapshot with a BOM: %v", err)
+	}
+}
+
+// A config that is a symlink is managed by something else (home-manager, stow,
+// a dotfiles repo). Renaming a temp file over it replaced the link with a
+// regular file: the managed copy never saw the change and the manager later
+// refused to touch a file it no longer owned. The write goes to the target.
+func TestAtomicWriteFollowsASymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "managed", "real.json")
+	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "config.json")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	if err := writeFileAtomic(link, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink was replaced by a regular file: %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(real); string(b) != "new" {
+		t.Errorf("the managed file holds %q, want the new contents", b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".config.json.tmp*")); len(left) != 0 {
+		t.Errorf("temp files left beside the link: %v", left)
+	}
+
+	// A relative link, and a path that does not exist yet, both still work.
+	rel := filepath.Join(dir, "rel.json")
+	if err := os.Symlink("managed/real.json", rel); err == nil {
+		if err := writeFileAtomic(rel, []byte("via relative"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(real); string(b) != "via relative" {
+			t.Errorf("a relative link was not followed: %q", b)
+		}
+	}
+	fresh := filepath.Join(dir, "sub", "fresh.json")
+	if err := writeFileAtomic(fresh, []byte("x"), 0o644); err != nil {
+		t.Errorf("creating a new file: %v", err)
+	}
+}
+
+// Saving the config ran on nearly every keypress and threw the error away, so a
+// read-only or full config directory looked exactly like a working one until
+// the next launch came up with the old settings. The footer says so now.
+func TestAFailedSaveIsShownInTheFooter(t *testing.T) {
+	t.Cleanup(func() { noteSaveResult(nil) })
+
+	m := routesModel()
+	m.w, m.h = 160, 40
+	// A config "directory" that sits under a regular file cannot be created.
+	t.Setenv("XDG_CONFIG_HOME", "/dev/null")
+	m.saveConfig()
+	if note := saveFailureNotice(); !strings.Contains(note, "settings not saved") {
+		t.Fatalf("a failed save left no notice: %q", note)
+	}
+	if view := stripANSI(m.View()); !strings.Contains(view, "settings not saved") {
+		t.Errorf("the footer does not say the settings were not saved:\n%s", view)
+	}
+
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m.saveConfig()
+	if note := saveFailureNotice(); note != "" {
+		t.Errorf("a successful save did not clear the notice: %q", note)
+	}
+}
+
+func TestAnUnreadableConfigSaysItWillNotBeSaved(t *testing.T) {
+	t.Cleanup(func() { noteSaveResult(nil) })
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m := routesModel()
+	m.configUnsafe = true
+	m.saveConfig()
+	if note := saveFailureNotice(); !strings.Contains(note, "left untouched") {
+		t.Errorf("an unreadable config drops this session's changes without a word: %q", note)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "ducknetview", "config.json")); err == nil {
+		t.Error("the unreadable config was overwritten")
+	}
+}
+
+// A config that exists but cannot be read is not "no config file yet": that
+// wording hid the real error, and still exited 2. Reading a directory is a read
+// error everywhere, root included, which a permission test is not.
+func TestCheckConfigExplainsAnUnreadableFile(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	p, err := configPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p, 0o755); err != nil { // config.json is a directory
+		t.Fatal(err)
+	}
+	r := CheckConfigFast()
+	if !r.Fatal {
+		t.Fatalf("an unreadable config should be fatal: %+v", r)
+	}
+	out := FormatConfigReport(r)
+	if strings.Contains(out, "no config file yet") {
+		t.Errorf("the report calls an unreadable file a missing one:\n%s", out)
+	}
+	if !strings.Contains(out, "cannot read the config file") {
+		t.Errorf("the report does not say what is wrong:\n%s", out)
+	}
+}

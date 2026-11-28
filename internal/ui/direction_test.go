@@ -210,3 +210,23 @@ func TestDirectionInDetail(t *testing.T) {
 		t.Errorf("listener detail does not give its clients:\n%s", stripANSI(text))
 	}
 }
+
+// Only one owner of an SO_REUSEPORT group can be named, so the detail says
+// that there are others — the way a process quietly taking a share of a
+// service's connections would otherwise go unseen.
+func TestListenerDetailFlagsASharedAddress(t *testing.T) {
+	m, ports, conns := serverModel()
+	ports[0].Sockets = 3
+	m = feed(t, m, ports, conns)
+	m.activeTab = tabPorts
+	text, ok := m.detailContent()
+	if !ok || !strings.Contains(stripANSI(text), "3 listening sockets share this address") {
+		t.Errorf("a shared address is not flagged in the listener detail:\n%s", stripANSI(text))
+	}
+
+	ports[0].Sockets = 0
+	m = feed(t, m, ports, conns)
+	if text, _ := m.detailContent(); strings.Contains(stripANSI(text), "share this address") {
+		t.Errorf("an unshared listener claims to be shared:\n%s", stripANSI(text))
+	}
+}

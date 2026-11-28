@@ -168,7 +168,7 @@ func BaselineCheckFile(path string, ports []probe.ListenPort) (offending []probe
 		return nil, time.Time{}, err
 	}
 	var bf baselineFile
-	if err := json.Unmarshal(b, &bf); err != nil {
+	if err := json.Unmarshal(trimBOM(b), &bf); err != nil {
 		return nil, time.Time{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if len(bf.Listeners) == 0 {

@@ -343,6 +343,11 @@ func TestGitignoreCoversWhatTheToolingWrites(t *testing.T) {
 		"internal/ui/cpu.prof":            "`go test -cpuprofile`",
 		csvName:                           "the TUI's CSV export lands in the working directory",
 		"sub/dir/" + csvName:              "...wherever that directory is",
+		"events.jsonl":                    "--log-events written into the working directory",
+		"events.jsonl.1":                  "...and its rotated generation",
+		"ducknetview.prom":                "--metrics redirected to a file",
+		"main.go.orig":                    "what git mergetool leaves behind",
+		"main.go.rej":                     "what patch leaves behind",
 		"before.json":                     "the README's diff example",
 		"golden.json":                     "the README's baseline example",
 		"snap.json":                       "the README's --from example",
@@ -495,6 +500,186 @@ func TestScriptsAreRunnable(t *testing.T) {
 		}
 		if fi, err := os.Stat(s); err != nil || fi.Mode()&0o111 == 0 {
 			t.Errorf("%s is not executable", s)
+		}
+	}
+}
+
+// Every Makefile target is something a contributor can type, and the README is
+// where they look for what it does. A target added without a line there is
+// invisible; a line for a target that was renamed is a command that fails.
+func TestEveryMakeTargetIsInTheREADME(t *testing.T) {
+	mk := readFile(t, "../../Makefile")
+	m := regexp.MustCompile(`(?m)^\.PHONY:(.*)$`).FindStringSubmatch(mk)
+	if m == nil {
+		t.Fatal("the Makefile no longer declares .PHONY targets")
+	}
+	doc := readFile(t, readmePath)
+	for _, target := range strings.Fields(m[1]) {
+		if !strings.Contains(doc, "`make "+target+"`") && !(target == "all" && strings.Contains(doc, "`make` / `make all`")) {
+			t.Errorf("the README has no entry for `make %s`", target)
+		}
+	}
+	// ...and the reverse: a documented target must exist.
+	declared := map[string]bool{}
+	for _, tg := range strings.Fields(m[1]) {
+		declared[tg] = true
+	}
+	for _, line := range strings.Split(doc, "\n") {
+		if !strings.HasPrefix(line, "| `make") {
+			continue
+		}
+		for _, tg := range regexp.MustCompile("`make ([a-z0-9-]+)`").FindAllStringSubmatch(line, -1) {
+			if !declared[tg[1]] {
+				t.Errorf("the README documents `make %s`, which the Makefile does not declare", tg[1])
+			}
+		}
+	}
+}
+
+// The layout section is the README's map of the repository. Anything tracked at
+// the top level has to be on it.
+func TestEveryTopLevelEntryIsOnTheREADMEMap(t *testing.T) {
+	root := repoRoot(t)
+	if root == "" {
+		t.Skip("not a git checkout")
+	}
+	cmd := exec.Command("git", "ls-files")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := readFile(t, readmePath)
+	layout := doc[strings.Index(doc, "## Project layout"):]
+	layout = layout[:strings.Index(layout[3:], "\n---")+3]
+	seen := map[string]bool{}
+	for _, f := range strings.Fields(string(out)) {
+		top := strings.SplitN(f, "/", 2)[0]
+		if seen[top] {
+			continue
+		}
+		seen[top] = true
+		if !strings.Contains(layout, top) {
+			t.Errorf("%s is tracked at the top level and missing from the README's Project layout", top)
+		}
+	}
+}
+
+// e2e/README.md has its own layout table.
+func TestEveryE2EFileIsInItsREADME(t *testing.T) {
+	doc := readFile(t, "../../e2e/README.md")
+	entries, err := os.ReadDir("../../e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() == "README.md" {
+			continue
+		}
+		if !strings.Contains(doc, e.Name()) {
+			t.Errorf("e2e/%s is not in e2e/README.md", e.Name())
+		}
+	}
+}
+
+// The README and the man page both say how long a scrape is reused.
+func TestScrapeCacheIsDocumentedAndMatches(t *testing.T) {
+	words := map[time.Duration]string{5 * time.Second: "five seconds"}
+	w, ok := words[metricsCacheTTL]
+	if !ok {
+		t.Fatalf("metricsCacheTTL is %v: extend this test and the docs", metricsCacheTTL)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(readFile(t, readmePath)), " "), "A scrape is reused for "+w) {
+		t.Errorf("the README does not say a scrape is reused for %s", w)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(readFile(t, manPath)), " "), "cached for "+w) {
+		t.Errorf("the man page does not say scrapes are cached for %s", w)
+	}
+}
+
+// The README says which Go to build with and which libraries it is built on;
+// go.mod and the CI workflow are what actually decide both.
+func TestGoVersionAndDependenciesMatchTheREADME(t *testing.T) {
+	mod := readFile(t, "../../go.mod")
+	m := regexp.MustCompile(`(?m)^go (\d+\.\d+)`).FindStringSubmatch(mod)
+	if m == nil {
+		t.Fatal("go.mod has no go directive")
+	}
+	doc := readFile(t, readmePath)
+	if !strings.Contains(doc, "Requires Go "+m[1]+" or newer") {
+		t.Errorf("go.mod says go %s and the README says otherwise", m[1])
+	}
+	ci := readFile(t, "../../.github/workflows/ci.yml")
+	for _, v := range regexp.MustCompile(`go-version: "([^"]+)"`).FindAllStringSubmatch(ci, -1) {
+		if v[1] != m[1] {
+			t.Errorf("CI builds with Go %s, go.mod says %s", v[1], m[1])
+		}
+	}
+	for lib, mod2 := range map[string]string{
+		"Bubble Tea": "charmbracelet/bubbletea", "bubbles": "charmbracelet/bubbles", "lipgloss": "charmbracelet/lipgloss",
+		"tcell": "gdamore/tcell", "gopsutil/v4": "shirou/gopsutil/v4", "atotto/clipboard": "atotto/clipboard",
+	} {
+		if !strings.Contains(doc, lib) {
+			t.Errorf("the README's Built with list lost %s", lib)
+		}
+		if !strings.Contains(mod, mod2) {
+			t.Errorf("the README names %s but go.mod does not require %s", lib, mod2)
+		}
+	}
+}
+
+// A relative link or an in-page anchor that points nowhere is invisible until
+// someone clicks it. Every one in the documentation has to resolve.
+func TestDocumentationLinksResolve(t *testing.T) {
+	slug := func(h string) string {
+		h = strings.ToLower(strings.TrimSpace(h))
+		var b strings.Builder
+		for _, r := range h {
+			switch {
+			case r == ' ' || r == '-':
+				b.WriteRune('-')
+			case r == '_' || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r > 127:
+				b.WriteRune(r)
+			}
+		}
+		return b.String()
+	}
+	anchors := func(doc string) map[string]bool {
+		out := map[string]bool{}
+		for _, line := range strings.Split(doc, "\n") {
+			if strings.HasPrefix(line, "#") {
+				out[slug(strings.TrimLeft(line, "# "))] = true
+			}
+		}
+		for _, m := range regexp.MustCompile(`<a id="([^"]+)"`).FindAllStringSubmatch(doc, -1) {
+			out[m[1]] = true
+		}
+		return out
+	}
+	link := regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)\)`)
+	for _, f := range []string{"../../README.md", "../../ROADMAP.md", "../../CHANGELOG.md", "../../e2e/README.md"} {
+		doc := readFile(t, f)
+		own := anchors(doc)
+		for _, m := range link.FindAllStringSubmatch(doc, -1) {
+			target := m[1]
+			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") {
+				continue
+			}
+			file, frag, _ := strings.Cut(target, "#")
+			if file == "" {
+				if frag != "" && !own[frag] {
+					t.Errorf("%s: the anchor #%s matches no heading or <a id>", filepath.Base(f), frag)
+				}
+				continue
+			}
+			p := filepath.Join(filepath.Dir(f), file)
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("%s: the link %q points at a file that does not exist", filepath.Base(f), target)
+				continue
+			}
+			if frag != "" && strings.HasSuffix(file, ".md") && !anchors(readFile(t, p))[frag] {
+				t.Errorf("%s: the link %q names an anchor that %s does not have", filepath.Base(f), target, file)
+			}
 		}
 	}
 }

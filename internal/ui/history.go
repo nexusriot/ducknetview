@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,6 +23,9 @@ const (
 	// historyTopN is how many processes and hosts are kept per day. Keeping
 	// everything would grow the file without making the answer any better.
 	historyTopN = 50
+	// historyFutureGraceDays is how far past the day being booked an entry may
+	// be dated before it is taken for the leftovers of a wrong clock.
+	historyFutureGraceDays = 2
 )
 
 // dayUsage is one day's accounted traffic.
@@ -83,6 +87,22 @@ func (h usageHistory) mergeSession(day string, total byteTotals, procs, hosts ma
 	d.TxBytes += total.tx
 	d.Processes = mergeCounts(d.Processes, procs, historyTopN)
 	d.Hosts = mergeCounts(d.Hosts, hosts, historyTopN)
+
+	// A clock that was set far ahead and then corrected leaves days from the
+	// future in the file. They are never "oldest", so the trim below keeps them
+	// instead of the real days they displaced, until their date arrives.
+	// Anything more than a couple of days past the day being booked cannot be a
+	// real day; the grace covers a time zone change and a clock a little fast.
+	if t, err := time.Parse("2006-01-02", day); err == nil {
+		cut := t.AddDate(0, 0, historyFutureGraceDays).Format("2006-01-02")
+		kept := h.Days[:0]
+		for _, d := range h.Days {
+			if d.Date <= cut {
+				kept = append(kept, d)
+			}
+		}
+		h.Days = kept
+	}
 
 	// Oldest days first, then trim.
 	sort.Slice(h.Days, func(i, j int) bool { return h.Days[i].Date < h.Days[j].Date })
@@ -182,8 +202,27 @@ func (m *Model) saveUsage() {
 	if err != nil {
 		return
 	}
-	if writeFileAtomic(p, append(b, '\n'), 0o644) == nil {
-		m.usagePending = usagePending{}
+	if err := writeFileAtomic(p, append(b, '\n'), 0o644); err != nil {
+		// Best-effort stays true — failing to record usage must never stop the
+		// tool — but a daemon on a full or read-only disk used to lose the
+		// history without ever saying so. The pending totals are kept, so the
+		// next flush retries them.
+		m.historyFailed(err)
+		return
+	}
+	m.usagePending = usagePending{}
+}
+
+// historyFailed reports a failed usage write once per session: in the footer for
+// a TUI, on stderr (the journal) for a daemon, which has no footer.
+func (m *Model) historyFailed(err error) {
+	if m.historyErr != nil {
+		return
+	}
+	m.historyErr = err
+	m.status = "Usage history not saved: " + err.Error()
+	if m.headless {
+		fmt.Fprintln(os.Stderr, "ducknetview: "+m.status)
 	}
 }
 

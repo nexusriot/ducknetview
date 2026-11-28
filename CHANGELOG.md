@@ -187,6 +187,58 @@ Found by running the whole tool against a real VPS rather than a fixture.
   user lookup reads `/etc/passwd` only, so a systemd `DynamicUser` or an LDAP
   account has no name there, and an empty USER cell reads as an unknown
   process. It now shows the number, as `ps` does.
+- **A second process listening on the same address was invisible.** Listening
+  sockets that share an address (`SO_REUSEPORT`) are returned as one row by the
+  socket enumeration, so a process that bound a service's port this way — a
+  known way to take a share of its connections — never appeared; `ss` showed
+  two listeners and the Ports tab one. The row now carries how many listening
+  sockets the kernel reports on the address (`Sockets` in `--json`, a `Shared`
+  line in the detail overlay). Only one owner can still be named.
+- **A UTF-8 byte-order mark no longer makes a config disappear.** Notepad and
+  other editors begin a saved file with one, `encoding/json` rejects it, and
+  the loader ignored the whole file without a word to someone who could not see
+  why. The config, `--check-config`, baseline files and snapshots now accept it.
+- **A wrong clock no longer leaves permanent junk in the history.** A VM that
+  booted with its clock years ahead left `usage.json` days dated 2030 that were
+  never the oldest, so the 40-day trim kept them and dropped real days instead
+  — and `--usage` listed them as the newest. `trend.json` had the same hole.
+  Entries more than two days (usage) or two hours (trend) past the clock are
+  dropped when the file is next written.
+- **A result that could not be written exited `0`.** `ducknetview --json >
+  snapshot.json` on a full disk (or any write error on stdout) left a truncated
+  file, said nothing and exited `0`, so a script went on to diff or archive an
+  incomplete snapshot. Every non-interactive mode now writes through one
+  checked writer: a failed write prints the reason and exits `2`. `| head`
+  still ends the process with `SIGPIPE`, as a shell user expects, and the
+  daemon's event echo is deliberately not covered — it outlives its stdout.
+- **A symlinked config was replaced by a regular file.** The atomic write
+  renamed a temp file over the path, so a config managed by home-manager, stow
+  or a dotfiles repo lost its link and the managed copy never saw the change.
+  The write now goes to what the link points at.
+- **A failed save was invisible.** The config is rewritten on nearly every
+  keypress and the error was discarded, so a read-only or full config directory
+  looked exactly like a working one until the next launch came up with the old
+  settings; and a config that could not be read (and is therefore left alone)
+  dropped the whole session's changes without a word. The footer now says
+  `settings not saved: …`. A daemon that cannot write its usage history says so
+  once on stderr, as the event log already did.
+- **Interface names, routes, neighbours, Wi-Fi and ASN names could drive the
+  terminal.** The process-name escaping did not cover them: the kernel accepts
+  any byte but `/`, `:` and white space in an interface name, and the Routes tab
+  and neighbour table carry their own copy, read from `/proc` and netlink; AS
+  names in an `asn_database` are third-party data. Only `--json` was safe, by
+  accident of JSON escaping. All are escaped where they are read now.
+- **`--check-config` called an unreadable config "no config file yet"** and
+  exited `2`, hiding the real error. It now prints `cannot read the config file:
+  …`.
+- **`--from ssh://` is harder to confuse.** A login banner or MOTD before the
+  JSON no longer breaks the session; a reply that is not a snapshot says what it
+  began with instead of `invalid character 'W'`; a timeout says `no reply within
+  20s` instead of `signal: killed`; a reply over 64 MiB is refused (a 60 MiB one
+  took the TUI to 450 MB and kept it busy for many seconds); ssh's stderr is
+  escaped before it reaches the status line; and a fetch still running when the
+  TUI quits or is hung up is killed instead of being left behind with nothing to
+  time it out.
 - **`.gitignore` and `.dockerignore` are complete.** The CSV export (`e`)
   writes `ducknetview_<tab>_<timestamp>.csv` into the working directory — a
   list of the host's listeners, peers and process names — and nothing ignored
@@ -198,6 +250,20 @@ Found by running the whole tool against a real VPS rather than a fixture.
   cross-build to the daemon (66 MB here) and baked them into the image. Tests
   now check both files against what the tooling really writes and against what
   must never be hidden.
+  A later pass added what a merge and the tool's own output leave behind:
+  `*.orig` and `*.rej`, `--log-events` files (`*.jsonl`, `*.jsonl.1`) and
+  `--metrics` textfiles (`*.prom`), which list the host's peers and processes.
+- **The README and the manpage were checked against the code, line by line.**
+  Corrected or added: the exit status for output that cannot be written, the
+  five-second scrape cache (the manpage had it, the README did not), reverse-DNS
+  batching, a Make targets table (nine of the seventeen targets were not
+  mentioned anywhere), the Project layout (`Makefile`, `LICENSE`, `go.mod`,
+  `go.sum`, `README.md` and both ignore files were missing) and `e2e/README.md`
+  (`ipv6_test.go`, `entrypoint.sh` and two new rows). Tests now fail when a
+  Makefile target, a tracked top-level file or an `e2e/` file is undocumented,
+  when the scrape cache, the DNS batch size and timeout, the alert windows or
+  the namespace cap differ from the text, and when the Go version in the
+  README, `go.mod` and CI disagree.
 - **`--check-config` and the settings overlay now reject impossible latency
   ports** (`1.2.3.4:99999`, `:0`), which looked valid and then showed as
   packet loss.

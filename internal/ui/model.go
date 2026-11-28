@@ -256,6 +256,7 @@ type Model struct {
 	eventLogMax   int64     // rotation threshold; eventLogMaxBytes when zero
 	eventLogSeen  time.Time // when the path was last checked against the open file
 	eventLogErr   error
+	historyErr    error          // the first failed usage write this session; see historyFailed
 	eventEcho     io.Writer      // headless sessions mirror events here (see daemon.go)
 	headless      bool           // run by DaemonProgram: no keyboard, nothing drawn
 	eventCounts   map[string]int // events recorded this session, by kind (see stats.go)
@@ -1906,6 +1907,9 @@ func (m Model) View() string {
 	footer := subtleStyle.Render("Keys: ? help • , settings • 1-7 tabs • / search • ↑↓ select • enter details • s/S sort • F follow • t totals • U units • A group • T tree • z closed • i/f/o/p/v/u filter • a/b baseline • w watch • d ack • y copy • e export • x kill • V views • q quit")
 	if m.status != "" {
 		footer = okStyle.Render(m.status)
+	}
+	if note := saveFailureNotice(); note != "" {
+		footer = warnStyle.Render("⚠ " + note)
 	}
 	if m.err != nil {
 		footer = errStyle.Render("Error: " + m.err.Error())

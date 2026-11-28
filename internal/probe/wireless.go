@@ -99,7 +99,7 @@ func parseWireless(r io.Reader) map[string]WifiLink {
 			return v
 		}
 		link := WifiLink{
-			Iface:   name,
+			Iface:   SafeText(name),
 			Quality: num(fields[1]),
 			Signal:  num(fields[2]),
 			Noise:   num(fields[3]),

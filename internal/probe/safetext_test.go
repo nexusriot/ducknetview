@@ -1,6 +1,8 @@
 package probe
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -75,5 +77,73 @@ func TestProcessDetailAlwaysNamesTheOwner(t *testing.T) {
 	}
 	if d.User == "" {
 		t.Error("the owner of this very process is blank")
+	}
+}
+
+// The kernel accepts any byte but '/', ':' and white space in an interface
+// name, and VPN and container software picks them. The name is escaped before it
+// is drawn; the kind is still worked out from the real one.
+func TestInterfaceNamesCannotDriveTheTerminal(t *testing.T) {
+	ii := baseIfaceInfo(net.Interface{Name: "wg\x1b]0;PWN\x07", MTU: 1420, Flags: net.FlagUp})
+	if strings.ContainsAny(ii.Name, "\x1b\x07") {
+		t.Errorf("the interface name still carries control characters: %q", ii.Name)
+	}
+	if !strings.HasPrefix(ii.Name, "wg") || !ii.IsUp || ii.MTU != 1420 {
+		t.Errorf("the rest of the record is wrong: %+v", ii)
+	}
+	if got := baseIfaceInfo(net.Interface{Name: "docker0"}).Kind; got != IfaceDockerBridge {
+		t.Errorf("docker0 classified as %v: the kind must come from the raw name", got.Label())
+	}
+}
+
+// Routes, neighbours and Wi-Fi each carry an interface name of their own, read
+// from /proc or netlink rather than from the interface list.
+func TestRouteInterfaceNamesAreEscaped(t *testing.T) {
+	const evil = "wg\x1b]0;PWN\x07"
+	dir := t.TempDir()
+	v4 := dir + "/route"
+	if err := os.WriteFile(v4, []byte("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"+
+		evil+"\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := readRoutes4(v4)
+	if err != nil || len(routes) == 0 {
+		t.Fatalf("readRoutes4: %v (%d routes)", err, len(routes))
+	}
+	for _, r := range routes {
+		if strings.ContainsAny(r.Iface, "\x1b\x07") {
+			t.Errorf("route interface %q still has control characters", r.Iface)
+		}
+	}
+
+	v6 := dir + "/ipv6_route"
+	line := "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000001 00000000 00000003 " + evil + "\n"
+	if err := os.WriteFile(v6, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	routes6, err := readRoutes6(v6)
+	if err != nil || len(routes6) == 0 {
+		t.Fatalf("readRoutes6: %v (%d routes)", err, len(routes6))
+	}
+	for _, r := range routes6 {
+		if strings.ContainsAny(r.Iface, "\x1b\x07") {
+			t.Errorf("IPv6 route interface %q still has control characters", r.Iface)
+		}
+	}
+}
+
+// The README says how many network namespaces are scanned per poll, in two
+// places.
+func TestREADMEStatesTheNamespaceCap(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Join(strings.Fields(string(b)), " ")
+	if !strings.Contains(doc, fmt.Sprintf("At most %d namespaces are scanned per poll", maxNetNS)) {
+		t.Errorf("the README does not say that at most %d namespaces are scanned per poll", maxNetNS)
+	}
+	if !strings.Contains(doc, fmt.Sprintf("more than %d namespaces exist", maxNetNS)) {
+		t.Errorf("the netns_limited row does not say more than %d namespaces", maxNetNS)
 	}
 }

@@ -128,10 +128,12 @@ func parseASNTable(r io.Reader) (*ASNDB, error) {
 
 		rng := asnRange{start: start, end: end, info: ASNInfo{Number: uint32(num)}}
 		if len(fields) > 3 {
-			rng.info.Country = strings.TrimSpace(fields[3])
+			rng.info.Country = SafeText(strings.TrimSpace(fields[3]))
 		}
 		if len(fields) > 4 {
-			rng.info.Name = strings.TrimSpace(fields[4])
+			// The table is third-party data — AS names are whatever each
+			// registrant typed — and the name is drawn on the Connections tab.
+			rng.info.Name = SafeText(strings.TrimSpace(fields[4]))
 		}
 		// AS0 is how these tables spell "not announced", which is not ownership.
 		if rng.info.Number == 0 && (rng.info.Name == "" || rng.info.Name == "Not routed") {

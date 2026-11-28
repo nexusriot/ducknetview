@@ -84,7 +84,7 @@ func runDaemon(logEvents, onAlert, metricsListen string) int {
 // with half its rules quietly disabled.
 func runCheckConfig() int {
 	r := ui.CheckConfig()
-	fmt.Print(ui.FormatConfigReport(r))
+	fmt.Fprint(stdout, ui.FormatConfigReport(r))
 	if r.OK() {
 		return exitOK
 	}
@@ -114,7 +114,7 @@ func runDiff(args []string) int {
 	}
 
 	d := ui.DiffSnapshots(from, to)
-	fmt.Print(ui.FormatDiff(d))
+	fmt.Fprint(stdout, ui.FormatDiff(d))
 	if d.Changed() {
 		return exitDifferences
 	}

@@ -144,3 +144,80 @@ func TestTotalsIgnoreLoopbackTraffic(t *testing.T) {
 		t.Errorf("session total = %+v, want 8192 rx / 2048 tx", m.sessionTotal)
 	}
 }
+
+// A clock that was set far ahead and then corrected leaves future days in the
+// file. They are never the oldest, so the trim kept them and dropped real days
+// instead. Entries well past the day being booked cannot be real and go; a day
+// or two ahead is a time zone or a slightly fast clock and stays.
+func TestMergeDropsDaysFromAWrongClock(t *testing.T) {
+	var h usageHistory
+	for _, d := range []string{"2026-11-20", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2030-01-01", "2031-06-01"} {
+		h.Days = append(h.Days, dayUsage{Date: d, RxBytes: 5})
+	}
+	h = h.mergeSession("2026-11-28", byteTotals{rx: 100}, nil, nil)
+
+	var got []string
+	for _, d := range h.Days {
+		got = append(got, d.Date)
+	}
+	want := []string{"2026-11-20", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("days = %v, want %v (two days of grace, the 2030s gone)", got, want)
+	}
+	for _, d := range h.Days {
+		if d.Date == "2026-11-28" && d.RxBytes != 105 {
+			t.Errorf("today's total = %d, want 105: the session was not merged into the existing day", d.RxBytes)
+		}
+	}
+}
+
+func TestMergeKeepsRealDaysWhenTheFileHasJunkAhead(t *testing.T) {
+	var h usageHistory
+	for i := 0; i < historyDays; i++ {
+		h.Days = append(h.Days, dayUsage{Date: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("2006-01-02"), RxBytes: 1})
+	}
+	h.Days = append(h.Days, dayUsage{Date: "2099-01-01", RxBytes: 1})
+	h = h.mergeSession("2026-11-28", byteTotals{rx: 1}, nil, nil)
+	if len(h.Days) > historyDays {
+		t.Fatalf("%d days kept, limit is %d", len(h.Days), historyDays)
+	}
+	for _, d := range h.Days {
+		if d.Date == "2099-01-01" {
+			t.Error("a day from 2099 survived, and displaced a real one")
+		}
+	}
+	if h.Days[len(h.Days)-1].Date != "2026-11-28" {
+		t.Errorf("today is not the newest day: %v", h.Days[len(h.Days)-1].Date)
+	}
+}
+
+// A daemon on a full or read-only disk used to lose its usage history without a
+// word, while the event log reported the same failure. The first failure is
+// reported, the totals are kept for the next flush, and a second failure does
+// not repeat it.
+func TestFailedUsageWriteIsReportedOnceAndKept(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "/dev/null") // a config dir that cannot be created
+
+	m := routesModel()
+	m.addTotals(probe.Conn{PID: 10, Process: "curl", Remote: "8.8.8.8:443"}, 4096, 1024, time.Now())
+	m.saveUsage()
+	if m.historyErr == nil || !strings.Contains(m.status, "Usage history not saved") {
+		t.Fatalf("a failed usage write was not reported: err=%v status=%q", m.historyErr, m.status)
+	}
+	if !m.usagePending.total.any() {
+		t.Error("the pending totals were dropped, so the next flush has nothing to retry")
+	}
+
+	m.status = "later"
+	m.saveUsage()
+	if m.status != "later" {
+		t.Errorf("a second failure repeated the report: %q", m.status)
+	}
+
+	// Once the disk works, the kept totals are written.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m.saveUsage()
+	if got := LoadUsageHistory(); len(got.Days) != 1 || got.Days[0].RxBytes != 4096 {
+		t.Errorf("the retried flush did not record the kept totals: %+v", got.Days)
+	}
+}

@@ -163,7 +163,7 @@ func parseNeighMessage(data []byte, ifaceName func(int) string) (Neighbour, bool
 	nb := Neighbour{
 		IP:     ip.String(),
 		MAC:    mac,
-		Iface:  ifaceName(ifindex),
+		Iface:  SafeText(ifaceName(ifindex)),
 		Vendor: MACVendor(mac),
 		IPv6:   ip.To4() == nil,
 		State:  neighStateName(state),

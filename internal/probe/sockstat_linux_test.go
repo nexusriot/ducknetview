@@ -170,6 +170,58 @@ func TestParseDiagMessageListener(t *testing.T) {
 	if st.RecvQ != 12 || st.SendQ != 128 {
 		t.Errorf("queue = %d/%d, want 12/128", st.RecvQ, st.SendQ)
 	}
+	if st.Sockets != 1 {
+		t.Errorf("a lone listener reports %d sockets, want 1", st.Sockets)
+	}
+}
+
+// Listeners sharing one address (SO_REUSEPORT) share one key, so the dump has
+// to count them: the last one standing alone would hide that a second process
+// is accepting on the same port.
+func TestDumpCountsListenersOnOneAddress(t *testing.T) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET, 0)
+	if err != nil {
+		t.Skipf("socketpair: %v", err)
+	}
+	defer syscall.Close(fds[0])
+	defer syscall.Close(fds[1])
+
+	nlmsg := func(typ uint16, seq uint32, body []byte) []byte {
+		b := make([]byte, syscall.SizeofNlMsghdr+len(body))
+		binary.NativeEndian.PutUint32(b[0:4], uint32(len(b)))
+		binary.NativeEndian.PutUint16(b[4:6], typ)
+		binary.NativeEndian.PutUint32(b[8:12], seq)
+		copy(b[syscall.SizeofNlMsghdr:], body)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	seq := diagSeq(syscall.AF_INET)
+	listener := func(port uint16) []byte {
+		d := diagMessage([4]byte{}, [4]byte{}, port, 0, 0, 0, 0, 0)
+		d[1] = tcpStateListen
+		return nlmsg(sockDiagByFamily, seq, d)
+	}
+	var reply []byte
+	for _, p := range []uint16{8080, 8080, 8080, 9090} {
+		reply = append(reply, listener(p)...)
+	}
+	reply = append(reply, nlmsg(syscall.NLMSG_DONE, seq, make([]byte, 4))...)
+	if _, err := syscall.Write(fds[1], reply); err != nil {
+		t.Fatal(err)
+	}
+
+	out := map[string]SockStat{}
+	if err := dumpTCPDiagOn(fds[0], syscall.AF_INET, out); err != nil {
+		t.Fatalf("dump: %v", err)
+	}
+	if got := out[ListenKey("0.0.0.0:8080")].Sockets; got != 3 {
+		t.Errorf("three sockets on 0.0.0.0:8080 counted as %d", got)
+	}
+	if got := out[ListenKey("0.0.0.0:9090")].Sockets; got != 1 {
+		t.Errorf("one socket on 0.0.0.0:9090 counted as %d", got)
+	}
 }
 
 // Each family's dump must carry its own sequence number and must not ask for

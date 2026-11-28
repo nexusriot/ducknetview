@@ -87,7 +87,7 @@ func (s *NetSampler) Sample() (NetSnapshot, error) {
 	hostName := ""
 	uptime := time.Duration(0)
 	if hi != nil {
-		hostName = hi.Hostname
+		hostName = SafeText(hi.Hostname)
 		uptime = time.Duration(hi.Uptime) * time.Second
 	}
 
@@ -114,12 +114,7 @@ func (s *NetSampler) Sample() (NetSnapshot, error) {
 
 	out := make([]IfaceInfo, 0, len(ifs))
 	for _, nif := range ifs {
-		ii := IfaceInfo{
-			Name:     nif.Name,
-			MTU:      nif.MTU,
-			Hardware: nif.HardwareAddr.String(),
-			IsUp:     (nif.Flags&net.FlagUp != 0),
-		}
+		ii := baseIfaceInfo(nif)
 
 		addrs, _ := nif.Addrs()
 		for _, a := range addrs {
@@ -141,8 +136,6 @@ func (s *NetSampler) Sample() (NetSnapshot, error) {
 				ii.TxPps = Rate(c.PacketsSent, prev.PacketsSent, dt)
 			}
 		}
-		ii.Kind = ClassifyIface(nif.Name)
-
 		out = append(out, ii)
 	}
 
@@ -168,4 +161,19 @@ func (s *NetSampler) Sample() (NetSnapshot, error) {
 		TakenAt:  now,
 		TCP:      tcp,
 	}, nil
+}
+
+// baseIfaceInfo is an interface's identity as the rest of the tool sees it. The
+// name is escaped: the kernel accepts any byte but '/', ':' and white space in
+// one, VPN and container software chooses them, and a name with an escape
+// sequence in it was drawn on the terminal as one. Counters and state are still
+// looked up by the raw name, which is what the OS knows the link by.
+func baseIfaceInfo(nif net.Interface) IfaceInfo {
+	return IfaceInfo{
+		Name:     SafeText(nif.Name),
+		MTU:      nif.MTU,
+		Hardware: nif.HardwareAddr.String(),
+		IsUp:     nif.Flags&net.FlagUp != 0,
+		Kind:     ClassifyIface(nif.Name),
+	}
 }

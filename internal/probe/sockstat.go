@@ -23,6 +23,12 @@ type SockStat struct {
 	Retrans uint32
 	RecvQ   uint32
 	SendQ   uint32
+
+	// Sockets is set only on a listening socket's entry: how many listening
+	// sockets the kernel reports on that address. More than one is an
+	// SO_REUSEPORT group, which the enumeration the rest of the tool is built
+	// on reports as a single row.
+	Sockets uint32
 }
 
 // SplitHostPort splits an "ip:port" endpoint. IPv6 is bracketed, "[::1]:443",

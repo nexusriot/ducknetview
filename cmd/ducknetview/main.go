@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -72,7 +74,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println("ducknetview " + version.Version)
+		fmt.Fprintln(stdout, "ducknetview "+version.Version)
 		return
 	}
 
@@ -81,7 +83,7 @@ func main() {
 	// the whole TUI.
 	if *startView == "" && flagSet("view") {
 		for _, name := range ui.ViewNames() {
-			fmt.Println(name)
+			fmt.Fprintln(stdout, name)
 		}
 		return
 	}
@@ -145,7 +147,7 @@ func main() {
 		if *showUsage {
 			days = 0
 		}
-		fmt.Print(ui.FormatUsage(days))
+		fmt.Fprint(stdout, ui.FormatUsage(days))
 		return
 	}
 
@@ -233,7 +235,22 @@ func main() {
 		exporter.Attach(p)
 	}
 
-	if _, err := p.Run(); err != nil {
+	if ui.IsRemoteTarget(*fromFile) {
+		// A hangup (the terminal or the ssh session carrying it dropped) kills
+		// the process without unwinding, which would leave a fetch that is
+		// waiting on a dead connection behind with nothing to time it out.
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+		go func() {
+			<-hup
+			ui.CancelRemoteFetches()
+			os.Exit(129)
+		}()
+	}
+
+	_, err := p.Run()
+	ui.CancelRemoteFetches()
+	if err != nil {
 		fatal("%v", err)
 	}
 }
@@ -253,7 +270,7 @@ func runSaveBaseline(path string) int {
 		fmt.Fprintln(os.Stderr, "ducknetview:", err)
 		return exitUsage
 	}
-	fmt.Printf("wrote %d listeners to %s\n", n, path)
+	fmt.Fprintf(stdout, "wrote %d listeners to %s\n", n, path)
 	return exitOK
 }
 
@@ -288,18 +305,18 @@ func runBaselineCheck(file string) int {
 	}
 
 	if len(offending) == 0 {
-		fmt.Printf("baseline clean: %d listeners compared, none unexpected", ui.BaselineComparable(info.Ports))
+		fmt.Fprintf(stdout, "baseline clean: %d listeners compared, none unexpected", ui.BaselineComparable(info.Ports))
 		if !savedAt.IsZero() {
-			fmt.Printf(" (baseline saved %s)", savedAt.Format("2006-01-02 15:04:05"))
+			fmt.Fprintf(stdout, " (baseline saved %s)", savedAt.Format("2006-01-02 15:04:05"))
 		}
-		fmt.Println()
+		fmt.Fprintln(stdout)
 		return exitOK
 	}
 
-	fmt.Printf("%d listener(s) not in baseline:\n", len(offending))
+	fmt.Fprintf(stdout, "%d listener(s) not in baseline:\n", len(offending))
 	for _, p := range offending {
 		host, port := probe.SplitHostPort(p.Local)
-		fmt.Printf("  %-4s %-24s %-10s %-8s pid %d %s\n",
+		fmt.Fprintf(stdout, "  %-4s %-24s %-10s %-8s pid %d %s\n",
 			p.Proto, p.Local, probe.ServiceName(port, p.Proto),
 			probe.ListenerExposure(host), p.PID, p.Process)
 	}
@@ -340,7 +357,7 @@ func runMetrics() error {
 	}
 
 	offending, _, known := ui.BaselineCheck(info.Ports)
-	fmt.Print(ui.FormatMetrics(snap, info, len(offending), known))
+	fmt.Fprint(stdout, ui.FormatMetrics(snap, info, len(offending), known))
 	return nil
 }
 
@@ -351,7 +368,7 @@ func runTop(n int) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print(ui.FormatTopTalkers(first, second, seconds, n))
+	fmt.Fprint(stdout, ui.FormatTopTalkers(first, second, seconds, n))
 	return nil
 }
 
@@ -440,14 +457,14 @@ func runSnapshot(asJSON bool) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println(string(b))
+		fmt.Fprintln(stdout, string(b))
 		return nil
 	}
 
-	fmt.Printf("host %s   uptime %s   %s\n",
+	fmt.Fprintf(stdout, "host %s   uptime %s   %s\n",
 		snap.Hostname, snap.Uptime.Truncate(time.Second), snap.TakenAt.Format("2006-01-02 15:04:05"))
 
-	fmt.Printf("\ninterfaces (%d):\n", len(snap.Ifaces))
+	fmt.Fprintf(stdout, "\ninterfaces (%d):\n", len(snap.Ifaces))
 	for _, ii := range snap.Ifaces {
 		state := "down"
 		if ii.IsUp {
@@ -459,20 +476,20 @@ func runSnapshot(asJSON bool) error {
 		if n := ii.LinkProblems(); n > 0 {
 			line += fmt.Sprintf("   errors/drops %d", n)
 		}
-		fmt.Println(line)
+		fmt.Fprintln(stdout, line)
 	}
 
-	fmt.Printf("\nlistening ports (%d):\n", len(info.Ports))
+	fmt.Fprintf(stdout, "\nlistening ports (%d):\n", len(info.Ports))
 	for _, p := range info.Ports {
 		_, port := probe.SplitHostPort(p.Local)
-		fmt.Printf("  %-4s %-24s %-10s %-8s %-10s %d %s%s\n",
+		fmt.Fprintf(stdout, "  %-4s %-24s %-10s %-8s %-10s %d %s%s\n",
 			p.Proto, p.Local, probe.ServiceName(port, p.Proto),
 			p.Exposure(), p.User, p.PID, p.Process, netnsSuffix(p.NetNS))
 	}
 
-	fmt.Printf("\nconnections (%d):\n", len(info.Conns))
+	fmt.Fprintf(stdout, "\nconnections (%d):\n", len(info.Conns))
 	for _, c := range info.Conns {
-		fmt.Printf("  %-4s %-24s -> %-24s %-12s %d %s%s\n",
+		fmt.Fprintf(stdout, "  %-4s %-24s -> %-24s %-12s %d %s%s\n",
 			c.Proto, c.Local, c.Remote, c.State, c.PID, c.Process, netnsSuffix(c.NetNS))
 	}
 

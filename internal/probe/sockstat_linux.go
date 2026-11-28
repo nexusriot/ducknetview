@@ -147,6 +147,11 @@ func dumpTCPDiagOn(fd int, family uint8, out map[string]SockStat) error {
 				return nil
 			}
 			if key, st, ok := parseDiagMessage(msg.Data); ok {
+				// Listeners on one address (SO_REUSEPORT) share a key: keep
+				// counting them rather than letting the last one stand alone.
+				if prev, seen := out[key]; seen && st.Sockets > 0 {
+					st.Sockets += prev.Sockets
+				}
 				out[key] = st
 			}
 		}
@@ -201,7 +206,7 @@ func parseDiagMessage(data []byte) (string, SockStat, bool) {
 	sendQ := binary.NativeEndian.Uint32(data[diagMsgSendQ : diagMsgSendQ+4])
 
 	if data[1] == tcpStateListen {
-		return ListenKey(local), SockStat{RecvQ: recvQ, SendQ: sendQ}, true
+		return ListenKey(local), SockStat{RecvQ: recvQ, SendQ: sendQ, Sockets: 1}, true
 	}
 
 	st, ok := parseDiagInfo(data[sizeofDiagMsg:])

@@ -79,7 +79,7 @@ func LoadSnapshot(path string) (Snapshot, error) {
 // a live remote session gets the same bytes from a pipe rather than a file.
 func decodeSnapshot(b []byte) (Snapshot, error) {
 	var s Snapshot
-	if err := json.Unmarshal(b, &s); err != nil {
+	if err := json.Unmarshal(trimBOM(b), &s); err != nil {
 		return Snapshot{}, fmt.Errorf("not a ducknetview --json snapshot: %w", err)
 	}
 	if s.Hostname == "" && len(s.Interfaces) == 0 && len(s.Connections) == 0 {

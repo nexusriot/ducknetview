@@ -14,19 +14,27 @@ coverage.out
 
 # What the tool itself writes into the working directory. The CSV export (`e`)
 # is named ducknetview_<tab>_<timestamp>.csv and lists this host's listeners,
-# remote peers and process names; the snapshots and baselines are the README's
-# own examples. None of it belongs in a commit.
+# remote peers and process names; --log-events writes the same kind of thing as
+# JSON lines (and rotates to .jsonl.1); --metrics redirected to a file is a
+# .prom textfile; the snapshots and baselines are the README's own examples.
+# None of it belongs in a commit.
 ducknetview_*.csv
+*.jsonl
+*.jsonl.1
+*.prom
 /before.json
 /after.json
 /golden.json
 /snap.json
 
-# Editors, the OS and local tooling.
+# Editors, the OS, merge tools and local tooling. *.orig and *.rej are what
+# `git mergetool` and `patch` leave behind.
 .idea/
 .vscode/
 *.swp
 *~
+*.orig
+*.rej
 .DS_Store
 .claude/settings.local.json
 go.work
